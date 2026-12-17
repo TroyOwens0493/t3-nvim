@@ -1,0 +1,240 @@
+/* tokyonight moon for T3 Code, styled after ~/.config/nvim.
+ *
+ * build.mjs prepends a :root block of --tn-* tokens taken from nvim's own
+ * highlight groups (src/tokyonight-moon.json), and appends the generated
+ * syntax remap rules. Edit this file, then run `node build.mjs`.
+ */
+
+/* ---- Font: the terminal font nvim runs in ------------------------------ */
+
+:root,
+.dark {
+  --font-sans: var(--tn-font) !important;
+  --font-mono: var(--tn-font) !important;
+  --font-composer: var(--tn-font) !important;
+  --default-font-family: var(--tn-font);
+  --default-mono-font-family: var(--tn-font);
+}
+html,
+body {
+  font-family: var(--tn-font) !important;
+  font-variant-ligatures: none;
+}
+
+/* ---- Diffs: git sign colors (tokyonight git.add / git.delete) ---------- *
+ * Diff bodies live in a shadow root. T3 mixes their row tints from these
+ * inherited variables and --code-background, so setting them here reaches
+ * inside. Token colors in diffs cannot be reached from CSS (see README).  */
+
+:root {
+  --diff-addition: var(--tn-git-add) !important;
+  --diff-deletion: var(--tn-git-delete) !important;
+  --diff-modified-icon: var(--tn-git-change);
+  --diff-added-icon: var(--tn-git-add);
+}
+
+/* ---- Selection, scrollbars, caret -------------------------------------- */
+
+::selection {
+  background: var(--tn-visual-bg);
+  color: var(--tn-fg);
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--tn-gutter-fg);
+  border-radius: 8px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--tn-dark3);
+}
+[data-slot="scroll-area-thumb"] {
+  background: var(--tn-gutter-fg) !important;
+}
+
+/* guicursor="": a block cursor everywhere, drawn in Normal fg. */
+.composer-tiptap,
+[data-slot="input"],
+textarea {
+  caret-color: var(--tn-fg);
+  caret-shape: block;
+}
+
+/* ---- Rounded floats (winborder=rounded) -------------------------------- *
+ * FloatBorder on NormalFloat, the way every nvim float is drawn.          */
+
+[data-slot="menu-popup"],
+[data-slot="popover-popup"],
+[data-slot="dialog-popup"] {
+  background: var(--tn-float-bg) !important;
+  border: 1px solid var(--tn-float-border) !important;
+  border-radius: 8px !important;
+  box-shadow: none !important;
+}
+[data-slot="tooltip-popup"] {
+  background: var(--tn-float-bg) !important;
+  color: var(--tn-fg) !important;
+  border: 1px solid var(--tn-float-border) !important;
+  border-radius: 6px !important;
+  box-shadow: none !important;
+}
+
+/* Composer: a telescope prompt. Quiet border until it has focus, then
+   TelescopePromptBorder orange. */
+[data-slot="composer-host"] {
+  background: var(--tn-float-bg) !important;
+  border: 1px solid var(--tn-gutter-fg) !important;
+  border-radius: 8px !important;
+  box-shadow: none !important;
+}
+[data-slot="composer-host"]:focus-within {
+  border-color: var(--tn-prompt-border) !important;
+}
+
+[data-slot="input"],
+[data-slot="select-trigger"] {
+  border-color: var(--tn-gutter-fg) !important;
+  box-shadow: none !important;
+}
+[data-slot="input"]:focus-within,
+[data-slot="select-trigger"]:focus-visible {
+  border-color: var(--tn-float-border) !important;
+}
+
+[data-user-message-bubble] {
+  border: 1px solid var(--tn-gutter-fg) !important;
+  border-radius: 8px !important;
+}
+[data-thread-details-card] {
+  border: 1px solid var(--tn-gutter-fg) !important;
+  border-radius: 8px !important;
+  box-shadow: none !important;
+}
+
+/* ---- Statusline -------------------------------------------------------- *
+ * The chat header becomes the statusline (StatusLine colors), with a mode
+ * block on the left: NORMAL, or INSERT while the composer has focus.      */
+
+html[data-theme-id] [data-chat-header] {
+  background-color: var(--tn-statusline-bg) !important;
+  color: var(--tn-statusline-fg) !important;
+  border-bottom: 1px solid var(--tn-separator) !important;
+}
+html[data-theme-id] [data-chat-header]::before {
+  content: "NORMAL";
+  flex: none;
+  align-self: center;
+  margin-inline-end: 0.75rem;
+  padding: 0.05rem 0.6rem;
+  border-radius: 4px;
+  background: var(--tn-blue);
+  color: var(--tn-black);
+  font-family: var(--tn-font);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1.5;
+}
+html[data-theme-id]:has([data-chat-composer-form]:focus-within) [data-chat-header]::before {
+  content: "INSERT";
+  background: var(--tn-green);
+}
+
+/* ---- Code blocks ------------------------------------------------------- *
+ * Each block is a rounded window: a winbar header, then a number column
+ * (absolute numbers, LineNr), a sign column, the code, and colorcolumn=80.
+ * The highlighter emits no per-line elements, so the numbers are one
+ * generated column clipped to the code's height. Lines never wrap
+ * (set nowrap), which keeps numbers and lines aligned. Tabs are 4 wide.   */
+
+html[data-theme-id] :is(.chat-markdown, .composer-tiptap) .chat-markdown-codeblock {
+  background-color: var(--tn-bg) !important;
+  border: 1px solid var(--tn-gutter-fg) !important;
+  border-radius: 8px !important;
+  box-shadow: none !important;
+}
+html[data-theme-id] :is(.chat-markdown, .composer-tiptap) .chat-markdown-codeblock-header {
+  background: var(--tn-statusline-bg);
+  color: var(--tn-statusline-fg) !important;
+  border-bottom: 1px solid var(--tn-separator);
+  padding-bottom: 0.3rem !important;
+}
+
+.chat-markdown pre,
+.chat-markdown pre code {
+  tab-size: 4;
+  line-height: 1.5;
+}
+
+.chat-markdown .chat-markdown-codeblock .chat-markdown-shiki > pre {
+  /* number column 4ch + sign column 2ch, then 1ch before the code */
+  --tn-gutter: 6ch;
+  --tn-cc-start: calc(var(--tn-gutter) + 1ch + 79ch);
+  display: grid !important;
+  grid-template-columns: var(--tn-gutter) max-content;
+  column-gap: 1ch;
+  padding-left: 0 !important;
+  white-space: pre !important;
+  overflow-wrap: normal !important;
+  color: var(--tn-fg) !important;
+  background-color: transparent !important;
+  background-image: linear-gradient(
+    to right,
+    transparent var(--tn-cc-start),
+    var(--tn-colorcolumn) var(--tn-cc-start),
+    var(--tn-colorcolumn) calc(var(--tn-cc-start) + 1ch),
+    transparent calc(var(--tn-cc-start) + 1ch)
+  ) !important;
+  background-attachment: local !important;
+  background-repeat: no-repeat !important;
+}
+.chat-markdown .chat-markdown-codeblock .chat-markdown-shiki > pre code {
+  white-space: pre !important;
+}
+.chat-markdown .chat-markdown-codeblock .chat-markdown-shiki > pre::before {
+  content: var(--tn-line-numbers);
+  box-sizing: border-box;
+  width: var(--tn-gutter);
+  padding-inline-end: 2ch; /* sign column */
+  contain: size;
+  overflow: hidden;
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--tn-bg);
+  color: var(--tn-linenr);
+  text-align: right;
+  white-space: pre;
+  user-select: none;
+  pointer-events: none;
+}
+
+/* Inline code, links, headings, lists: tokyonight's markdown groups. */
+.chat-markdown :not(pre) > code {
+  background: var(--tn-md-code-bg) !important;
+  color: var(--tn-md-code-fg) !important;
+  border: none !important;
+  border-radius: 4px;
+}
+.chat-markdown a {
+  color: var(--tn-md-link) !important;
+}
+.chat-markdown h1 { color: var(--tn-h1) !important; }
+.chat-markdown h2 { color: var(--tn-h2) !important; }
+.chat-markdown h3 { color: var(--tn-h3) !important; }
+.chat-markdown h4 { color: var(--tn-h4) !important; }
+.chat-markdown h5 { color: var(--tn-h5) !important; }
+.chat-markdown h6 { color: var(--tn-h6) !important; }
+.chat-markdown li::marker {
+  color: var(--tn-md-list);
+}
+.chat-markdown blockquote {
+  border-inline-start-color: var(--tn-gutter-fg) !important;
+  color: var(--tn-fg-dark);
+}

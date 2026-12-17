@@ -1,0 +1,397 @@
+{
+    "source": "folke/tokyonight.nvim @ d8e9ca6, style tokyonight-moon",
+    "groups": {
+        "StatusLineNC": {
+            "fg": "#3b4261",
+            "bg": "#1e2030"
+        },
+        "WinSeparator": {
+            "fg": "#1b1d2b",
+            "bold": true
+        },
+        "Visual": {
+            "bg": "#2d3f76"
+        },
+        "Search": {
+            "fg": "#c8d3f5",
+            "bg": "#3e68d7"
+        },
+        "IncSearch": {
+            "fg": "#1b1d2b",
+            "bg": "#ff966c"
+        },
+        "Pmenu": {
+            "fg": "#c8d3f5",
+            "bg": "#1e2030"
+        },
+        "PmenuSel": {
+            "bg": "#363c58"
+        },
+        "ModeMsg": {
+            "fg": "#828bb8",
+            "bold": true
+        },
+        "MsgArea": {
+            "fg": "#828bb8"
+        },
+        "Directory": {
+            "fg": "#82aaff"
+        },
+        "Title": {
+            "fg": "#82aaff",
+            "bold": true
+        },
+        "NonText": {
+            "fg": "#545c7e"
+        },
+        "DiagnosticHint": {
+            "fg": "#4fd6be"
+        },
+        "DiffAdd": {
+            "bg": "#2a4556"
+        },
+        "DiffChange": {
+            "bg": "#252a3f"
+        },
+        "DiffDelete": {
+            "bg": "#4b2a3d"
+        },
+        "DiffText": {
+            "bg": "#394b70"
+        },
+        "diffAdded": {
+            "fg": "#b8db87",
+            "bg": "#2a4556"
+        },
+        "diffRemoved": {
+            "fg": "#e26a75",
+            "bg": "#4b2a3d"
+        },
+        "diffChanged": {
+            "fg": "#7ca1f2",
+            "bg": "#252a3f"
+        },
+        "TelescopeBorder": {
+            "fg": "#589ed7",
+            "bg": "#1e2030"
+        },
+        "TelescopePromptBorder": {
+            "fg": "#ff966c",
+            "bg": "#1e2030"
+        },
+        "TelescopePromptTitle": {
+            "fg": "#ff966c",
+            "bg": "#1e2030"
+        },
+        "@comment": {
+            "fg": "#636da6",
+            "italic": true
+        },
+        "@comment.documentation": {
+            "fg": "#636da6",
+            "italic": true
+        },
+        "@string": {
+            "fg": "#c3e88d"
+        },
+        "@string.documentation": {
+            "fg": "#ffc777"
+        },
+        "@string.escape": {
+            "fg": "#c099ff"
+        },
+        "@string.regexp": {
+            "fg": "#b4f9f8"
+        },
+        "@string.special": {
+            "fg": "#65bcff"
+        },
+        "@string.special.symbol": {
+            "fg": "#65bcff"
+        },
+        "@character": {
+            "fg": "#c3e88d"
+        },
+        "@number": {
+            "fg": "#ff966c"
+        },
+        "@boolean": {
+            "fg": "#ff966c"
+        },
+        "Normal": {
+            "fg": "#c8d3f5",
+            "bg": "#222436"
+        },
+        "NormalFloat": {
+            "fg": "#c8d3f5",
+            "bg": "#1e2030"
+        },
+        "FloatBorder": {
+            "fg": "#589ed7",
+            "bg": "#1e2030"
+        },
+        "FloatTitle": {
+            "fg": "#589ed7",
+            "bg": "#1e2030"
+        },
+        "LineNr": {
+            "fg": "#3b4261"
+        },
+        "@keyword.import": {
+            "fg": "#86e1fc"
+        },
+        "@keyword.operator": {
+            "fg": "#89ddff"
+        },
+        "@keyword.directive": {
+            "fg": "#86e1fc"
+        },
+        "@operator": {
+            "fg": "#89ddff"
+        },
+        "@function": {
+            "fg": "#82aaff"
+        },
+        "@function.method": {
+            "fg": "#82aaff"
+        },
+        "@function.builtin": {
+            "fg": "#65bcff"
+        },
+        "@type": {
+            "fg": "#65bcff"
+        },
+        "@type.builtin": {
+            "fg": "#589ed7"
+        },
+        "@constructor": {
+            "fg": "#c099ff"
+        },
+        "@constructor.tsx": {
+            "fg": "#65bcff"
+        },
+        "@variable": {
+            "fg": "#c8d3f5"
+        },
+        "@variable.parameter": {
+            "fg": "#ffc777"
+        },
+        "@variable.builtin": {
+            "fg": "#ff757f"
+        },
+        "@variable.member": {
+            "fg": "#4fd6be"
+        },
+        "@property": {
+            "fg": "#4fd6be"
+        },
+        "@attribute": {
+            "fg": "#86e1fc"
+        },
+        "@label": {
+            "fg": "#82aaff"
+        },
+        "@module": {
+            "fg": "#86e1fc"
+        },
+        "@punctuation.bracket": {
+            "fg": "#828bb8"
+        },
+        "@punctuation.delimiter": {
+            "fg": "#89ddff"
+        },
+        "@punctuation.special": {
+            "fg": "#89ddff"
+        },
+        "@tag": {
+            "fg": "#c099ff"
+        },
+        "@tag.tsx": {
+            "fg": "#ff757f"
+        },
+        "@tag.attribute": {
+            "fg": "#4fd6be"
+        },
+        "@tag.delimiter": {
+            "fg": "#65bcff"
+        },
+        "@tag.delimiter.tsx": {
+            "fg": "#6582c3"
+        },
+        "@markup.heading": {
+            "fg": "#82aaff",
+            "bold": true
+        },
+        "@markup.italic": {
+            "italic": true
+        },
+        "@markup.strong": {
+            "bold": true
+        },
+        "@markup.link": {
+            "fg": "#4fd6be"
+        },
+        "@markup.link.url": {
+            "underline": true
+        },
+        "@markup.raw": {
+            "fg": "#c3e88d"
+        },
+        "@markup.raw.markdown_inline": {
+            "fg": "#82aaff",
+            "bg": "#444a73"
+        },
+        "@markup.list.markdown": {
+            "fg": "#ff966c",
+            "bold": true
+        },
+        "@punctuation.special.markdown": {
+            "fg": "#ff966c"
+        },
+        "@markup.quote": {},
+        "@markup.heading.1.markdown": {
+            "fg": "#82aaff",
+            "bg": "#2c314a",
+            "bold": true
+        },
+        "@markup.heading.2.markdown": {
+            "fg": "#ffc777",
+            "bg": "#38343d",
+            "bold": true
+        },
+        "@markup.heading.3.markdown": {
+            "fg": "#c3e88d",
+            "bg": "#32383f",
+            "bold": true
+        },
+        "@markup.heading.4.markdown": {
+            "fg": "#4fd6be",
+            "bg": "#273644",
+            "bold": true
+        },
+        "@markup.heading.5.markdown": {
+            "fg": "#c099ff",
+            "bg": "#32304a",
+            "bold": true
+        },
+        "@markup.heading.6.markdown": {
+            "fg": "#fca7ea",
+            "bg": "#383148",
+            "bold": true
+        },
+        "@constant": {
+            "fg": "#ff966c"
+        },
+        "@constant.builtin": {
+            "fg": "#65bcff"
+        },
+        "@keyword": {
+            "fg": "#fca7ea",
+            "italic": true
+        },
+        "@keyword.conditional": {
+            "fg": "#c099ff"
+        },
+        "@keyword.function": {
+            "fg": "#c099ff"
+        },
+        "StatusLine": {
+            "fg": "#828bb8",
+            "bg": "#1e2030"
+        },
+        "ColorColumn": {
+            "bg": "#1b1d2b"
+        },
+        "SignColumn": {
+            "fg": "#3b4261",
+            "bg": "#222436"
+        },
+        "CursorLine": {
+            "bg": "#2f334d"
+        },
+        "CursorLineNr": {
+            "fg": "#ff966c",
+            "bold": true
+        }
+    },
+    "palette": {
+        "comment": "#636da6",
+        "dark5": "#737aa2",
+        "fg_gutter": "#3b4261",
+        "green1": "#4fd6be",
+        "magenta2": "#ff007c",
+        "bg_dark": "#1e2030",
+        "bg_statusline": "#1e2030",
+        "bg_sidebar": "#1e2030",
+        "bg_float": "#1e2030",
+        "bg_visual": "#2d3f76",
+        "blue0": "#3e68d7",
+        "bg_search": "#3e68d7",
+        "fg_sidebar": "#828bb8",
+        "fg_dark": "#828bb8",
+        "fg_float": "#c8d3f5",
+        "todo": "#82aaff",
+        "warning": "#ffc777",
+        "blue2": "#0db9d7",
+        "hint": "#4fd6be",
+        "teal": "#4fd6be",
+        "purple": "#fca7ea",
+        "orange": "#ff966c",
+        "terminal_black": "#444a73",
+        "black": "#1b1d2b",
+        "bg": "#222436",
+        "blue6": "#b4f9f8",
+        "terminal.black_bright": "#444a73",
+        "blue5": "#89ddff",
+        "red": "#ff757f",
+        "terminal.red_bright": "#ff8d94",
+        "terminal.white_bright": "#c8d3f5",
+        "terminal.green": "#c3e88d",
+        "terminal.white": "#828bb8",
+        "terminal.green_bright": "#c7fb6d",
+        "diff.add": "#2a4556",
+        "diff.change": "#252a3f",
+        "git.ignore": "#545c7e",
+        "git.delete": "#e26a75",
+        "terminal.magenta_bright": "#caabff",
+        "terminal.blue": "#82aaff",
+        "rainbow.1": "#82aaff",
+        "rainbow.2": "#ffc777",
+        "rainbow.3": "#c3e88d",
+        "rainbow.4": "#4fd6be",
+        "rainbow.5": "#c099ff",
+        "rainbow.6": "#fca7ea",
+        "diff.delete": "#4b2a3d",
+        "rainbow.8": "#ff757f",
+        "cyan": "#86e1fc",
+        "terminal.black": "#1b1d2b",
+        "bg_dark1": "#191b29",
+        "terminal.yellow_bright": "#ffd8ab",
+        "red1": "#c53b53",
+        "blue": "#82aaff",
+        "rainbow.7": "#ff966c",
+        "info": "#0db9d7",
+        "yellow": "#ffc777",
+        "green": "#c3e88d",
+        "border_highlight": "#589ed7",
+        "terminal.yellow": "#ffc777",
+        "terminal.cyan": "#86e1fc",
+        "terminal.magenta": "#c099ff",
+        "terminal.cyan_bright": "#b2ebff",
+        "fg": "#c8d3f5",
+        "git.add": "#b8db87",
+        "magenta": "#c099ff",
+        "green2": "#41a6b5",
+        "git.change": "#7ca1f2",
+        "bg_highlight": "#2f334d",
+        "diff.text": "#394b70",
+        "blue7": "#394b70",
+        "terminal.red": "#ff757f",
+        "dark3": "#545c7e",
+        "terminal.blue_bright": "#9ab8ff",
+        "error": "#c53b53",
+        "blue1": "#65bcff",
+        "border": "#1b1d2b",
+        "bg_popup": "#1e2030"
+    }
+}

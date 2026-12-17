@@ -18,10 +18,9 @@ See [Vim composer](#vim-composer).
 - **Rounded floats** (`winborder=rounded`): menus, popovers, dialogs and
   tooltips are NormalFloat with a rounded FloatBorder. The composer is a
   telescope prompt: its border turns TelescopePromptBorder orange on focus.
-- **Statusline**: the chat header uses StatusLine colors and shows a mode
-  block. With the vim composer it shows the composer's mode (`NORMAL`,
-  `INSERT`, `VISUAL`, `V-LINE`, `REPLACE`); with T3's own frontend it shows
-  `INSERT` while the composer has focus.
+- **Statusline**: with the vim composer, nvim's default statusline and command
+  line sit at the bottom of the chat column: the thread as the file, `[+]` for
+  unsent text, the ruler, then `-- INSERT --` and any keys still being typed.
 - **Code blocks** look like nvim windows: a winbar header, a line-number column
   (LineNr) with a sign column, `colorcolumn=80`, `tabstop=4`, and `nowrap`.
 - **Cursor** (`guicursor=""`): a block caret where Chromium supports

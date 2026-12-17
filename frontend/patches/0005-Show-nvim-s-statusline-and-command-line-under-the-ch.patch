@@ -1,0 +1,525 @@
+From b2e179f4a758a4b9c61046497f051bb8be9c8b9f Mon Sep 17 00:00:00 2001
+From: TroyOwens0493 <147565176+TroyOwens0493@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 14:28:21 -0700
+Subject: [PATCH 5/5] Show nvim's statusline and command line under the chat
+
+A bar at the bottom of the chat column follows nvim's defaults: the
+thread as the file with [+] for unsent text and the ruler, then the mode
+(-- INSERT --), a search or message, and keys still being typed. The
+line-number column is now placed from layout offsets in the editor's
+wrapper; correcting it from measured positions drifted under a scaled
+ancestor and stretched the page.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ apps/web/src/components/ChatView.tsx         |  9 ++
+ apps/web/src/vim/VimStatusLine.tsx           | 39 +++++++++
+ apps/web/src/vim/composerLineNumbers.ts      | 31 ++++---
+ apps/web/src/vim/composerVim.browser.test.ts | 72 +++++++++++++++-
+ apps/web/src/vim/composerVim.css             | 51 ++++++++++++
+ apps/web/src/vim/composerVim.ts              | 87 +++++++++++++++++++-
+ apps/web/src/vim/vimStatus.ts                | 61 ++++++++++++++
+ 7 files changed, 334 insertions(+), 16 deletions(-)
+ create mode 100644 apps/web/src/vim/VimStatusLine.tsx
+ create mode 100644 apps/web/src/vim/vimStatus.ts
+
+diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
+index 43b91ff6..ff51949e 100644
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -364,6 +364,7 @@ import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
+ import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
+ import { resolveScrollToEndClearance } from "./composerFooterLayout";
+ import { ChatHeader } from "./chat/ChatHeader";
++import { VimStatusLine } from "../vim/VimStatusLine";
+ import { useSideChat } from "./chat/useSideChat";
+ import { sideThreadComposer, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
+ import { useOpenSurfaceInMainView } from "../hooks/useOpenSurfaceInMainView";
+@@ -4688,6 +4689,14 @@ export default function ChatView(props: ChatViewProps) {
+           </ThreadFindCanvas>
+         </div>
+ 
++        {embedded ? null : (
++          <VimStatusLine
++            file={
++              activeProject ? `${activeProject.title}/${activeThread.title}` : activeThread.title
++            }
++          />
++        )}
++
+         {embedded ? null : (
+           <ChatTerminalDrawers
+             activeThreadKey={activeThreadKey}
+diff --git a/apps/web/src/vim/VimStatusLine.tsx b/apps/web/src/vim/VimStatusLine.tsx
+new file mode 100644
+index 00000000..54cb9108
+--- /dev/null
++++ b/apps/web/src/vim/VimStatusLine.tsx
+@@ -0,0 +1,39 @@
++import { useSyncExternalStore } from "react";
++
++import type { Mode } from "./vendor/types";
++import { readVimStatus, subscribeVimStatus } from "./vimStatus";
++import "./composerVim.css";
++
++/** `showmode` text; normal mode shows nothing, as in nvim. */
++const MODE_MESSAGES: Readonly<Record<Mode, string>> = {
++  normal: "",
++  insert: "-- INSERT --",
++  replace: "-- REPLACE --",
++  visual: "-- VISUAL --",
++  "visual-line": "-- VISUAL LINE --",
++};
++
++/**
++ * nvim's default statusline and command line for the composer: the thread as the file, `[+]` for
++ * unsent text and the ruler, then the mode or a message, with keys still being typed on the right.
++ */
++export function VimStatusLine({ file }: { file: string }) {
++  const status = useSyncExternalStore(subscribeVimStatus, readVimStatus);
++  const ruler = (status?.ruler ?? "0,0-1").padEnd(14);
++  return (
++    <div data-vim-statusline aria-hidden>
++      <div data-vim-statusline-part="status">
++        <span data-vim-statusline-part="file">{status?.modified ? `${file} [+]` : file}</span>
++        <span data-vim-statusline-part="ruler">{`${ruler} ${status?.position ?? "All"}`}</span>
++      </div>
++      <div data-vim-statusline-part="command">
++        {status?.message ? (
++          <span data-vim-statusline-part="message">{status.message}</span>
++        ) : (
++          <span data-vim-statusline-part="mode">{status ? MODE_MESSAGES[status.mode] : ""}</span>
++        )}
++        <span data-vim-statusline-part="showcmd">{status?.showcmd ?? ""}</span>
++      </div>
++    </div>
++  );
++}
+diff --git a/apps/web/src/vim/composerLineNumbers.ts b/apps/web/src/vim/composerLineNumbers.ts
+index f9e3adde..b0582175 100644
+--- a/apps/web/src/vim/composerLineNumbers.ts
++++ b/apps/web/src/vim/composerLineNumbers.ts
+@@ -5,6 +5,9 @@ import { observeResize } from "~/lib/observeResize";
+ 
+ import { vimPluginKey } from "./vendor/state";
+ 
++/** The cursor's displayed line (0-based), as last measured, for the statusline's ruler. */
++export const cursorDisplayLine = new WeakMap<EditorView, number>();
++
+ interface DisplayLine {
+   readonly top: number;
+   readonly bottom: number;
+@@ -55,20 +58,23 @@ export function createLineNumbersPlugin() {
+       const gutter = view.dom.ownerDocument.createElement("div");
+       gutter.className = "vim-line-numbers";
+       gutter.setAttribute("aria-hidden", "true");
+-      // An explicit origin, so the measured gap below is from a known position, not the static one.
+-      gutter.style.top = gutter.style.left = "0px";
+-      view.dom.parentElement?.append(gutter);
++      // The editor's wrapper anchors the column, so it is placed from layout offsets alone.
++      const anchor = view.dom.parentElement;
++      if (anchor && getComputedStyle(anchor).position === "static") {
++        anchor.style.position = "relative";
++      }
++      anchor?.append(gutter);
+ 
+       const render = () => {
+         // A hidden composer has no layout to measure.
+-        if (gutter.offsetParent === null || !view.dom.isConnected) return;
+-        const editorBox = view.dom.getBoundingClientRect();
+-        // Shift by the measured gap, so any containing block lines the column up with the editor.
+-        const gutterBox = gutter.getBoundingClientRect();
+-        const offset = editorBox.top + view.dom.clientTop;
+-        gutter.style.top = `${(Number.parseFloat(gutter.style.top) || 0) + offset - gutterBox.top}px`;
+-        gutter.style.left = `${(Number.parseFloat(gutter.style.left) || 0) + editorBox.left - gutterBox.left}px`;
++        if (gutter.offsetParent !== anchor || !view.dom.isConnected) return;
++        gutter.style.top = `${view.dom.offsetTop + view.dom.clientTop}px`;
++        gutter.style.left = `${view.dom.offsetLeft}px`;
+         gutter.style.height = `${view.dom.clientHeight}px`;
++        const editorBox = view.dom.getBoundingClientRect();
++        // Measured boxes include any transform, such as a scaling animation; layout px don't.
++        const scale = view.dom.offsetHeight > 0 ? editorBox.height / view.dom.offsetHeight : 1;
++        const offset = editorBox.top + view.dom.clientTop * scale;
+ 
+         const vim = vimPluginKey.getState(view.state);
+         const head =
+@@ -87,14 +93,15 @@ export function createLineNumbersPlugin() {
+           0,
+           lines.findIndex((line) => caret >= line.top && caret < line.bottom),
+         );
++        cursorDisplayLine.set(view, current);
+         gutter.replaceChildren(
+           ...lines.map((line, index) => {
+             const number = gutter.ownerDocument.createElement("div");
+             number.className =
+               index === current ? "vim-line-number vim-line-number-current" : "vim-line-number";
+             number.textContent = String(index === current ? index + 1 : Math.abs(index - current));
+-            number.style.top = `${line.top - offset}px`;
+-            number.style.height = number.style.lineHeight = `${line.bottom - line.top}px`;
++            number.style.top = `${(line.top - offset) / scale}px`;
++            number.style.height = number.style.lineHeight = `${(line.bottom - line.top) / scale}px`;
+             return number;
+           }),
+         );
+diff --git a/apps/web/src/vim/composerVim.browser.test.ts b/apps/web/src/vim/composerVim.browser.test.ts
+index 77564095..1db710f1 100644
+--- a/apps/web/src/vim/composerVim.browser.test.ts
++++ b/apps/web/src/vim/composerVim.browser.test.ts
+@@ -1,11 +1,14 @@
+ import { Editor } from "@tiptap/core";
+ import { TextSelection } from "@tiptap/pm/state";
+ import StarterKit from "@tiptap/starter-kit";
++import { createElement } from "react";
+ import { describe, expect, it, vi } from "vite-plus/test";
+ 
+-import { fakeTimers } from "../../test/render";
++import { act, fakeTimers, render } from "../../test/render";
+ import { buildDocJson, ComposerListExtensions } from "../composer-rich-text-doc";
+ import { ComposerVimExtension, enterVimInsertMode } from "./composerVim";
++import { VimStatusLine } from "./VimStatusLine";
++import { readVimStatus } from "./vimStatus";
+ 
+ // ProseMirror's DOM observer can flush on a timer after a test ends, which
+ // throws once its DOM is gone, so every editor is acquired with `using`.
+@@ -247,6 +250,23 @@ describe("line numbers, as set number relativenumber", () => {
+     }
+   });
+ 
++  it("stays on the editor through redraws under a scaled ancestor", () => {
++    using editor = makeEditor("one\ntwo\nthree");
++    editor.view.dom.parentElement!.style.transform = "scale(0.5)";
++    caretAt(editor, "one");
++    press(editor, "<Esc>jjkkjjkk");
++    const gutter = editor.view.dom.parentElement!.querySelector(".vim-line-numbers")!;
++    const column = gutter.getBoundingClientRect();
++    const box = editor.view.dom.getBoundingClientRect();
++    expect(Math.abs(column.top - box.top)).toBeLessThan(2);
++    expect(column.bottom).toBeLessThanOrEqual(box.bottom + 1);
++    const lines = editor.view.dom.querySelectorAll("p");
++    const marks = gutter.querySelectorAll(".vim-line-number");
++    expect(
++      Math.abs(marks[2]!.getBoundingClientRect().top - lines[2]!.getBoundingClientRect().top),
++    ).toBeLessThan(2);
++  });
++
+   it("numbers each wrapped line and follows the cursor down them", () => {
+     using editor = makeEditor("alpha beta gamma delta epsilon zeta eta theta\nnext");
+     editor.view.dom.style.width = "16ch";
+@@ -261,6 +281,56 @@ describe("line numbers, as set number relativenumber", () => {
+   });
+ });
+ 
++describe("statusline", () => {
++  it("reports the mode, ruler, unsent text and keys still being typed", () => {
++    using editor = makeEditor("one two\nthree");
++    editor.view.focus();
++    caretAt(editor, "two");
++    press(editor, "<Esc>");
++    // Escape steps back onto the space, the 4th character of line 1.
++    expect(readVimStatus()).toMatchObject({
++      mode: "normal",
++      ruler: "1,4",
++      position: "All",
++      modified: true,
++      showcmd: "",
++    });
++    press(editor, "2d");
++    expect(readVimStatus()?.showcmd).toBe("2d");
++    press(editor, "<Esc>j");
++    // j keeps the x position, so the column depends on the test page's proportional font.
++    expect(readVimStatus()?.ruler).toMatch(/^2,\d+$/);
++    press(editor, "i");
++    expect(readVimStatus()?.mode).toBe("insert");
++  });
++
++  it("shows an empty composer as 0,0-1 without [+]", () => {
++    using editor = makeEditor("");
++    editor.view.focus();
++    expect(readVimStatus()).toMatchObject({ ruler: "0,0-1", modified: false });
++  });
++
++  it("draws the file, ruler, mode and pending keys in nvim's layout", async () => {
++    using editor = makeEditor("hello");
++    editor.view.focus();
++    await using screen = await render(createElement(VimStatusLine, { file: "t3-nvim/My thread" }));
++    const bar = screen.container.querySelector("[data-vim-statusline]")!;
++    expect(bar.querySelector("[data-vim-statusline-part=file]")?.textContent).toBe(
++      "t3-nvim/My thread [+]",
++    );
++    expect(bar.querySelector("[data-vim-statusline-part=mode]")?.textContent).toBe("-- INSERT --");
++    await act(async () => {
++      press(editor, "<Esc> ");
++    });
++    expect(bar.querySelector("[data-vim-statusline-part=mode]")?.textContent).toBe("");
++    expect(bar.querySelector("[data-vim-statusline-part=showcmd]")?.textContent).toBe(" ");
++    // A new editor's cursor starts on the first character.
++    expect(bar.querySelector("[data-vim-statusline-part=ruler]")?.textContent).toBe(
++      `${"1,1".padEnd(14)} All`,
++    );
++  });
++});
++
+ describe("mappings from remap.lua", () => {
+   it("J joins lines and keeps the cursor where it was", () => {
+     using editor = makeEditor("ab\ncd");
+diff --git a/apps/web/src/vim/composerVim.css b/apps/web/src/vim/composerVim.css
+index 9c90bfe4..749701cb 100644
+--- a/apps/web/src/vim/composerVim.css
++++ b/apps/web/src/vim/composerVim.css
+@@ -28,3 +28,54 @@
+   color: var(--vim-current-line-number, var(--foreground));
+   font-weight: 700;
+ }
++
++/* nvim's default statusline and command line at the bottom of the chat column. */
++[data-vim-statusline] {
++  flex: none;
++  font-family: var(--font-mono);
++  font-size: var(--font-size-code, 0.8125rem);
++  line-height: 1.6;
++  user-select: none;
++}
++
++[data-vim-statusline-part="status"],
++[data-vim-statusline-part="command"] {
++  display: flex;
++  gap: 1ch;
++  padding-inline: 1ch;
++  white-space: pre;
++}
++
++[data-vim-statusline-part="status"] {
++  background: var(--vim-statusline-background, var(--muted));
++  color: var(--vim-statusline-foreground, var(--muted-foreground));
++}
++
++[data-vim-statusline-part="file"] {
++  flex: 1;
++  min-width: 0;
++  overflow: hidden;
++  text-overflow: ellipsis;
++}
++
++[data-vim-statusline-part="command"] {
++  min-height: 1.6em;
++  background: var(--background);
++  color: var(--foreground);
++}
++
++[data-vim-statusline-part="message"],
++[data-vim-statusline-part="mode"] {
++  flex: 1;
++  min-width: 0;
++  overflow: hidden;
++}
++
++[data-vim-statusline-part="mode"] {
++  color: var(--vim-mode-message, var(--muted-foreground));
++  font-weight: 700;
++}
++
++[data-vim-statusline-part="showcmd"] {
++  width: 11ch;
++}
+diff --git a/apps/web/src/vim/composerVim.ts b/apps/web/src/vim/composerVim.ts
+index baf67855..7e934dd1 100644
+--- a/apps/web/src/vim/composerVim.ts
++++ b/apps/web/src/vim/composerVim.ts
+@@ -4,7 +4,7 @@
+  * returns to it whenever T3 replaces its content, so a new message can be typed right away.
+  */
+ import { Extension } from "@tiptap/core";
+-import { TextSelection, type EditorState } from "@tiptap/pm/state";
++import { Plugin, TextSelection, type EditorState } from "@tiptap/pm/state";
+ import type { EditorView } from "@tiptap/pm/view";
+ 
+ import {
+@@ -14,8 +14,9 @@ import {
+ } from "./vendor/clipboard";
+ import { pasteAfter, pasteBefore } from "./vendor/commands";
+ import { motionDown, motionUp } from "./vendor/motions";
+-import { createLineNumbersPlugin } from "./composerLineNumbers";
++import { createLineNumbersPlugin, cursorDisplayLine } from "./composerLineNumbers";
+ import { createVimPlugin, vimPluginKey } from "./vendor/state";
++import { clearVimStatus, isVimStatusOwner, publishVimStatus } from "./vimStatus";
+ import type { VimState } from "./vendor/types";
+ import { lineEndAt, lineStartAt } from "./vendor/utils";
+ import { getVisualRange, updateVisualSelection } from "./vendor/visual";
+@@ -391,6 +392,7 @@ function createMappingHandler() {
+         if (timedOut) timedOut(context);
+         else for (const key of keys) feed(key);
+         releaseRegisterIfDone(vim);
++        refreshVimStatus(view);
+       }, TIMEOUT_LEN_MS);
+       return true;
+     }
+@@ -439,12 +441,82 @@ export function enterVimInsertMode(state: EditorState): void {
+   vim.zzPending = false;
+ }
+ 
++/** `%P`: how far the composer is scrolled. */
++function scrollPosition(dom: HTMLElement) {
++  const hidden = dom.scrollHeight - dom.clientHeight;
++  // oxlint-disable-next-line t3code/no-untranslated-copy -- nvim's %P values, shown as nvim shows them
++  if (hidden <= 1) return "All";
++  // oxlint-disable-next-line t3code/no-untranslated-copy -- nvim's %P values, shown as nvim shows them
++  if (dom.scrollTop <= 0) return "Top";
++  // oxlint-disable-next-line t3code/no-untranslated-copy -- nvim's %P values, shown as nvim shows them
++  if (dom.scrollTop >= hidden - 1) return "Bot";
++  return `${Math.round((dom.scrollTop / hidden) * 100)}%`;
++}
++
++/** `%c%V`: the cursor's column on its displayed line, or `0-1` on an empty line. */
++function displayColumn(view: EditorView, head: number) {
++  const { state } = view;
++  const lineStart = lineStartAt(state, head);
++  if (lineEndAt(state, head) === lineStart) return "0-1";
++  try {
++    const { top } = view.coordsAtPos(head, 1);
++    let start = head;
++    while (start > lineStart && Math.abs(view.coordsAtPos(start - 1, 1).top - top) <= 1) start--;
++    return String(head - start + 1);
++  } catch {
++    return String(head - lineStart + 1);
++  }
++}
++
++/** Publishes the focused composer's mode, ruler and pending keys for the statusline. */
++function refreshVimStatus(view: EditorView) {
++  if (view.isDestroyed || (!view.hasFocus() && !isVimStatusOwner(view))) return;
++  const vim = vimPluginKey.getState(view.state);
++  if (!vim) return;
++  const { doc } = view.state;
++  const empty = doc.textContent.length === 0;
++  const head =
++    (vim.mode === "visual" || vim.mode === "visual-line") && vim.visualHead !== null
++      ? vim.visualHead
++      : view.state.selection.head;
++  const line = empty ? 0 : (cursorDisplayLine.get(view) ?? 0) + 1;
++  const pendingKeys = pendingByVim.get(vim)?.keys.join("") ?? "";
++  publishVimStatus(view, {
++    mode: vim.mode,
++    ruler: `${line},${empty ? "0-1" : displayColumn(view, head)}`,
++    position: scrollPosition(view.dom),
++    modified: !empty,
++    showcmd: `${vim.count ?? ""}${vim.ggPending ? "g" : ""}${vim.operator ?? ""}${vim.findMotion ?? ""}${pendingKeys}`,
++    message: vim.searchActive ? `/${vim.searchQuery}` : vim.statusMessage,
++  });
++}
++
++function createStatusPlugin() {
++  return new Plugin({
++    view(view) {
++      const refresh = () => refreshVimStatus(view);
++      view.dom.addEventListener("scroll", refresh, { passive: true });
++      view.dom.addEventListener("focus", refresh);
++      refresh();
++      return {
++        update: refresh,
++        destroy() {
++          view.dom.removeEventListener("scroll", refresh);
++          view.dom.removeEventListener("focus", refresh);
++          clearVimStatus(view);
++        },
++      };
++    },
++  });
++}
++
+ export const ComposerVimExtension = Extension.create({
+   name: "composerVim",
+   // Ahead of the composer's own keymaps, so normal-mode keys such as Backspace reach vim first.
+   priority: 1000,
+   addProseMirrorPlugins() {
+     const { editor } = this;
++    const handleVimKeyDown = createMappingHandler();
+     const tryCommand = (run: () => boolean) => {
+       try {
+         return run();
+@@ -461,9 +533,18 @@ export const ComposerVimExtension = Extension.create({
+           indent: () => tryCommand(() => editor.commands.sinkListItem("listItem")),
+           outdent: () => tryCommand(() => editor.commands.liftListItem("listItem")),
+         },
+-        { initialMode: "insert", handleKeyDown: createMappingHandler() },
++        {
++          initialMode: "insert",
++          handleKeyDown: (view, event, vim, next) => {
++            const handled = handleVimKeyDown(view, event, vim, next);
++            // Pending keys and counts change without a transaction, so showcmd updates here.
++            refreshVimStatus(view);
++            return handled;
++          },
++        },
+       ),
+       createLineNumbersPlugin(),
++      createStatusPlugin(),
+     ];
+   },
+ });
+diff --git a/apps/web/src/vim/vimStatus.ts b/apps/web/src/vim/vimStatus.ts
+new file mode 100644
+index 00000000..4d10718d
+--- /dev/null
++++ b/apps/web/src/vim/vimStatus.ts
+@@ -0,0 +1,61 @@
++import type { Mode } from "./vendor/types";
++
++/** What nvim's default statusline and command line show for the focused composer. */
++export interface VimStatus {
++  readonly mode: Mode;
++  /** `%l,%c%V`, such as `3,14` or `0,0-1` on an empty line. */
++  readonly ruler: string;
++  /** `%P`: All, Top, Bot, or a percentage. */
++  readonly position: string;
++  /** `%m`: the composer holds unsent text. */
++  readonly modified: boolean;
++  /** `showcmd`: a count, operator or mapping still being typed. */
++  readonly showcmd: string;
++  /** A `/` search being typed, or a message such as a match count. */
++  readonly message: string;
++}
++
++let current: VimStatus | null = null;
++let owner: object | null = null;
++const listeners = new Set<() => void>();
++
++function same(a: VimStatus, b: VimStatus) {
++  return (
++    a.mode === b.mode &&
++    a.ruler === b.ruler &&
++    a.position === b.position &&
++    a.modified === b.modified &&
++    a.showcmd === b.showcmd &&
++    a.message === b.message
++  );
++}
++
++/** Publishes `source`'s status; the last composer to publish owns the bar until it goes away. */
++export function publishVimStatus(source: object, next: VimStatus) {
++  owner = source;
++  if (current && same(current, next)) return;
++  current = next;
++  for (const listener of listeners) listener();
++}
++
++export function clearVimStatus(source: object) {
++  if (owner !== source) return;
++  owner = null;
++  current = null;
++  for (const listener of listeners) listener();
++}
++
++export function isVimStatusOwner(source: object) {
++  return owner === null || owner === source;
++}
++
++export function subscribeVimStatus(listener: () => void) {
++  listeners.add(listener);
++  return () => {
++    listeners.delete(listener);
++  };
++}
++
++export function readVimStatus() {
++  return current;
++}

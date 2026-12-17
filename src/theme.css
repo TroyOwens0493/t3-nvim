@@ -130,47 +130,13 @@ textarea {
 }
 
 /* ---- Statusline -------------------------------------------------------- *
- * The chat header becomes the statusline (StatusLine colors), with a mode
- * block on the left. With the t3code-nvim frontend it shows the focused
- * composer's vim mode (data-vim-mode). With T3's bundled frontend, which has
- * no vim mode, it shows INSERT while the composer has focus.               */
+ * The vim frontend draws nvim's default statusline and command line at the
+ * bottom of the chat column; these are its StatusLine and ModeMsg colors.  */
 
-html[data-theme-id] [data-chat-header] {
-  background-color: var(--tn-statusline-bg) !important;
-  color: var(--tn-statusline-fg) !important;
-  border-bottom: 1px solid var(--tn-separator) !important;
-}
-html[data-theme-id] [data-chat-header]::before {
-  content: "NORMAL";
-  flex: none;
-  align-self: center;
-  margin-inline-end: 0.75rem;
-  padding: 0.05rem 0.6rem;
-  border-radius: 4px;
-  background: var(--tn-blue);
-  color: var(--tn-black);
-  font-family: var(--tn-font);
-  font-size: 0.75rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  line-height: 1.5;
-}
-html[data-theme-id]:not(:has([data-vim-mode])):has([data-chat-composer-form]:focus-within) [data-chat-header]::before,
-html[data-theme-id]:has([data-vim-mode="insert"]:focus) [data-chat-header]::before {
-  content: "INSERT";
-  background: var(--tn-green);
-}
-html[data-theme-id]:has([data-vim-mode="visual"]:focus) [data-chat-header]::before {
-  content: "VISUAL";
-  background: var(--tn-magenta);
-}
-html[data-theme-id]:has([data-vim-mode="visual-line"]:focus) [data-chat-header]::before {
-  content: "V-LINE";
-  background: var(--tn-magenta);
-}
-html[data-theme-id]:has([data-vim-mode="replace"]:focus) [data-chat-header]::before {
-  content: "REPLACE";
-  background: var(--tn-red);
+:root {
+  --vim-statusline-background: var(--tn-statusline-bg);
+  --vim-statusline-foreground: var(--tn-statusline-fg);
+  --vim-mode-message: var(--tn-modemsg);
 }
 
 /* The composer's vim cursor, visual selection and search matches (Cursor,

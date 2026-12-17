@@ -1,0 +1,6037 @@
+From d005d99c3904d9ddea5b1f84ed748a89574b0a38 Mon Sep 17 00:00:00 2001
+From: TroyOwens0493 <147565176+TroyOwens0493@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 11:42:20 -0700
+Subject: [PATCH] Add vim editing to the composer
+
+Vendors vim-prosemirror into apps/web/src/vim/vendor and adds the
+text-editing mappings from ~/.config/nvim/lua/first/remap.lua. Registers
+work as in nvim without clipboard=unnamedplus.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../components/ComposerPromptEditorTiptap.tsx |    7 +
+ apps/web/src/vim/composerVim.browser.test.ts  |  231 ++
+ apps/web/src/vim/composerVim.ts               |  363 +++
+ apps/web/src/vim/vendor/LICENSE               |   21 +
+ apps/web/src/vim/vendor/README.md             |   22 +
+ apps/web/src/vim/vendor/clipboard.ts          |  781 +++++++
+ apps/web/src/vim/vendor/commands.ts           |  426 ++++
+ apps/web/src/vim/vendor/keyHandler.ts         | 2011 +++++++++++++++++
+ apps/web/src/vim/vendor/motions.ts            |  811 +++++++
+ apps/web/src/vim/vendor/operators.ts          |  406 ++++
+ apps/web/src/vim/vendor/state.ts              |  267 +++
+ apps/web/src/vim/vendor/types.ts              |  105 +
+ apps/web/src/vim/vendor/utils.ts              |  259 +++
+ apps/web/src/vim/vendor/vim-mode.css          |   76 +
+ apps/web/src/vim/vendor/visual.ts             |   73 +
+ vite.config.ts                                |    3 +
+ 16 files changed, 5862 insertions(+)
+ create mode 100644 apps/web/src/vim/composerVim.browser.test.ts
+ create mode 100644 apps/web/src/vim/composerVim.ts
+ create mode 100644 apps/web/src/vim/vendor/LICENSE
+ create mode 100644 apps/web/src/vim/vendor/README.md
+ create mode 100644 apps/web/src/vim/vendor/clipboard.ts
+ create mode 100644 apps/web/src/vim/vendor/commands.ts
+ create mode 100644 apps/web/src/vim/vendor/keyHandler.ts
+ create mode 100644 apps/web/src/vim/vendor/motions.ts
+ create mode 100644 apps/web/src/vim/vendor/operators.ts
+ create mode 100644 apps/web/src/vim/vendor/state.ts
+ create mode 100644 apps/web/src/vim/vendor/types.ts
+ create mode 100644 apps/web/src/vim/vendor/utils.ts
+ create mode 100644 apps/web/src/vim/vendor/vim-mode.css
+ create mode 100644 apps/web/src/vim/vendor/visual.ts
+
+diff --git a/apps/web/src/components/ComposerPromptEditorTiptap.tsx b/apps/web/src/components/ComposerPromptEditorTiptap.tsx
+index 0d9f3d6e..20241deb 100644
+--- a/apps/web/src/components/ComposerPromptEditorTiptap.tsx
++++ b/apps/web/src/components/ComposerPromptEditorTiptap.tsx
+@@ -1,4 +1,5 @@
+ import { useNativeFileDrag } from "../useNativeFileDrag";
++import { ComposerVimExtension, enterVimInsertMode, isVimSearchActive } from "../vim/composerVim";
+ import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
+ import { useAtomValue } from "@effect/atom-react";
+ import { documentChipKindForFileName } from "~/pierre-icons";
+@@ -1137,6 +1138,7 @@ function createComposerExtensions(richText: boolean) {
+     }),
+     // Ctrl/Cmd+click would node-select and outline the whole line (Wispr Flow holds Ctrl to dictate).
+     Paragraph.extend({ selectable: false }),
++    ComposerVimExtension,
+     ComposerUndoGroupingExtension,
+     ComposerTextDirectionExtension,
+     ComposerMentionExtension,
+@@ -1576,6 +1578,8 @@ function ComposerPromptEditorTiptapInner(
+           },
+         },
+         handleKeyDown: (view, event) => {
++          // A vim `/` search takes every key, so Enter runs the search instead of sending.
++          if (isVimSearchActive(view.state)) return false;
+           // In a right-to-left line the start is on the right.
+           const backArrow = caretLineDirection(view.state) === "rtl" ? "ArrowRight" : "ArrowLeft";
+           const boundary = event.metaKey
+@@ -2069,6 +2073,9 @@ function ComposerPromptEditorTiptapInner(
+     if (!initialSelection && previousSnapshot.value === value && !isFocused) return;
+ 
+     isApplyingControlledUpdateRef.current = true;
++    // New content from outside (a send clearing the draft, another thread's draft, text typed
++    // while the composer lacked focus) starts in insert mode, so the next keys type.
++    if (draftChanged || previousSnapshot.value !== value) enterVimInsertMode(editor.state);
+     const pendingCitation =
+       !draftChanged && citationRequestRef.current?.value === value
+         ? citationRequestRef.current
+diff --git a/apps/web/src/vim/composerVim.browser.test.ts b/apps/web/src/vim/composerVim.browser.test.ts
+new file mode 100644
+index 00000000..c5e2fe87
+--- /dev/null
++++ b/apps/web/src/vim/composerVim.browser.test.ts
+@@ -0,0 +1,231 @@
++import { Editor } from "@tiptap/core";
++import { TextSelection } from "@tiptap/pm/state";
++import StarterKit from "@tiptap/starter-kit";
++import { describe, expect, it, vi } from "vite-plus/test";
++
++import { fakeTimers } from "../../test/render";
++import { buildDocJson, ComposerListExtensions } from "../composer-rich-text-doc";
++import { ComposerVimExtension, enterVimInsertMode } from "./composerVim";
++
++// ProseMirror's DOM observer can flush on a timer after a test ends, which
++// throws once its DOM is gone, so every editor is acquired with `using`.
++function makeEditor(value: string): Editor & Disposable {
++  const element = document.body.appendChild(document.createElement("div"));
++  const editor = new Editor({
++    element,
++    extensions: [
++      StarterKit.configure({
++        bulletList: false,
++        orderedList: false,
++        listItem: false,
++        codeBlock: false,
++        blockquote: false,
++        heading: false,
++        horizontalRule: false,
++        trailingNode: false,
++        listKeymap: false,
++      }),
++      ...ComposerListExtensions,
++      ComposerVimExtension,
++    ],
++    content: buildDocJson(value, (name) => ({ label: name, description: null })),
++  });
++  return Object.assign(editor, {
++    [Symbol.dispose]: () => {
++      editor.destroy();
++      element.remove();
++    },
++  });
++}
++
++/** Presses keys in order. `<C-c>` style names hold Control; `<Esc>`, `<CR>` and `<BS>` are keys. */
++function press(editor: Editor, keys: string): KeyboardEvent[] {
++  const named: Record<string, string> = { Esc: "Escape", CR: "Enter", BS: "Backspace" };
++  const events: KeyboardEvent[] = [];
++  for (const [, special, plain] of keys.matchAll(/<([^>]+)>|(.)/gu)) {
++    let key = plain ?? "";
++    let ctrlKey = false;
++    if (special !== undefined) {
++      ctrlKey = special.startsWith("C-");
++      key = ctrlKey ? special.slice(2) : (named[special] ?? special);
++    }
++    const event = new KeyboardEvent("keydown", { key, ctrlKey, bubbles: true, cancelable: true });
++    editor.view.dom.dispatchEvent(event);
++    events.push(event);
++  }
++  return events;
++}
++
++function text(editor: Editor) {
++  return editor.state.doc.textBetween(0, editor.state.doc.content.size, "\n");
++}
++
++function mode(editor: Editor) {
++  return editor.view.dom.getAttribute("data-vim-mode");
++}
++
++function caretAt(editor: Editor, needle: string) {
++  let pos = -1;
++  editor.state.doc.descendants((node, nodePos) => {
++    if (pos < 0 && node.isText && node.text!.includes(needle)) {
++      pos = nodePos + node.text!.indexOf(needle);
++    }
++  });
++  editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, pos)));
++}
++
++/** Records system clipboard writes for one test instead of making them. */
++function spyOnClipboard() {
++  const write = vi.spyOn(navigator.clipboard, "write").mockResolvedValue();
++  const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
++  return {
++    writes: () => write.mock.calls.length + writeText.mock.calls.length,
++    [Symbol.dispose]: () => {
++      write.mockRestore();
++      writeText.mockRestore();
++    },
++  };
++}
++
++describe("modes", () => {
++  it("starts in insert mode, and Escape or Ctrl-c goes to normal mode", () => {
++    using editor = makeEditor("hello");
++    expect(mode(editor)).toBe("insert");
++    press(editor, "<Esc>");
++    expect(mode(editor)).toBe("normal");
++    press(editor, "i<C-c>");
++    expect(mode(editor)).toBe("normal");
++  });
++
++  it("leaves Escape to T3 when normal mode has nothing to cancel", () => {
++    using editor = makeEditor("hello");
++    const [toNormal, idle] = press(editor, "<Esc><Esc>");
++    expect(toNormal!.defaultPrevented).toBe(true);
++    expect(idle!.defaultPrevented).toBe(false);
++  });
++
++  it("returns to insert mode when T3 replaces the content", () => {
++    using editor = makeEditor("hello");
++    press(editor, "<Esc>v");
++    expect(mode(editor)).toBe("visual");
++    enterVimInsertMode(editor.state);
++    editor.commands.setContent("");
++    expect(mode(editor)).toBe("insert");
++  });
++
++  it("moves left on Backspace in normal mode instead of deleting", () => {
++    using editor = makeEditor("abc");
++    caretAt(editor, "c");
++    press(editor, "<Esc><BS>");
++    // Escape steps back onto the b, as vim does, and Backspace moves to the a.
++    expect(text(editor)).toBe("abc");
++    expect(editor.state.selection.head).toBe(1);
++  });
++});
++
++describe("registers, as nvim without clipboard=unnamedplus", () => {
++  it("dd and p use the unnamed register and leave the system clipboard alone", () => {
++    using clipboard = spyOnClipboard();
++    using _timers = fakeTimers();
++    using editor = makeEditor("one\ntwo");
++    caretAt(editor, "one");
++    press(editor, "<Esc>dd");
++    expect(text(editor)).toBe("two");
++    press(editor, "p");
++    // p could start <pr>, so it waits for timeoutlen first, as nvim does.
++    expect(text(editor)).toBe("two");
++    vi.advanceTimersByTime(1000);
++    expect(text(editor)).toBe("two\none");
++    expect(clipboard.writes()).toBe(0);
++  });
++
++  it("<leader>yy copies to the system clipboard too", () => {
++    using clipboard = spyOnClipboard();
++    using editor = makeEditor("one\ntwo");
++    caretAt(editor, "one");
++    press(editor, "<Esc> yy");
++    expect(clipboard.writes()).toBe(1);
++    // The register is back to unnamed for the next yank.
++    press(editor, "yy");
++    expect(clipboard.writes()).toBe(1);
++  });
++
++  it("<leader>dd deletes into the black hole", () => {
++    using editor = makeEditor("keep\ndrop\nend");
++    caretAt(editor, "keep");
++    press(editor, "<Esc>yyj dd");
++    expect(text(editor)).toBe("keep\nend");
++    press(editor, "P");
++    expect(text(editor)).toBe("keep\nkeep\nend");
++  });
++
++  it("visual p replaces the selection and keeps the replaced text; <leader>p does not", () => {
++    using editor = makeEditor("alpha beta gamma");
++    caretAt(editor, "alpha");
++    press(editor, "<Esc>yiw");
++    caretAt(editor, "beta");
++    press(editor, "viwp");
++    expect(text(editor)).toBe("alpha alpha gamma");
++    // The register now holds "beta", which <leader>p puts over gamma without yanking gamma.
++    caretAt(editor, "gamma");
++    press(editor, "viw p");
++    expect(text(editor)).toBe("alpha alpha beta");
++    caretAt(editor, "alpha");
++    press(editor, "viw p");
++    expect(text(editor)).toBe("beta alpha beta");
++  });
++});
++
++describe("mappings from remap.lua", () => {
++  it("J joins lines and keeps the cursor where it was", () => {
++    using editor = makeEditor("ab\ncd");
++    caretAt(editor, "b");
++    press(editor, "<Esc>");
++    const before = editor.state.selection.head;
++    press(editor, "J");
++    expect(text(editor)).toBe("ab cd");
++    expect(editor.state.selection.head).toBe(before);
++  });
++
++  it("visual J and K move the selected lines and keep them selected", () => {
++    using editor = makeEditor("a\nb\nc\nd");
++    caretAt(editor, "b");
++    press(editor, "<Esc>Vj");
++    press(editor, "J");
++    expect(text(editor)).toBe("a\nd\nb\nc");
++    expect(mode(editor)).toBe("visual-line");
++    press(editor, "KK");
++    expect(text(editor)).toBe("b\nc\na\nd");
++    // At the top there is nowhere to go.
++    press(editor, "K");
++    expect(text(editor)).toBe("b\nc\na\nd");
++    const { from, to } = editor.state.selection;
++    expect(editor.state.doc.textBetween(from, to, "\n")).toBe("b\nc");
++  });
++
++  it("nr and pr go to the next and previous search match", () => {
++    using editor = makeEditor("x one x two x");
++    caretAt(editor, "one");
++    press(editor, "<Esc>/x<CR>");
++    const second = editor.state.selection.head;
++    press(editor, "nr");
++    expect(editor.state.selection.head).toBeGreaterThan(second);
++    press(editor, "pr");
++    expect(editor.state.selection.head).toBe(second);
++  });
++
++  it("Q does nothing", () => {
++    using editor = makeEditor("abc");
++    press(editor, "<Esc>Q");
++    expect(text(editor)).toBe("abc");
++    expect(mode(editor)).toBe("normal");
++  });
++
++  it("a key that does not finish a mapping runs as typed", () => {
++    using editor = makeEditor("abc");
++    caretAt(editor, "a");
++    // n starts nr, so with no search active n then x deletes the a right away.
++    press(editor, "<Esc>nx");
++    expect(text(editor)).toBe("bc");
++  });
++});
+diff --git a/apps/web/src/vim/composerVim.ts b/apps/web/src/vim/composerVim.ts
+new file mode 100644
+index 00000000..772ff752
+--- /dev/null
++++ b/apps/web/src/vim/composerVim.ts
+@@ -0,0 +1,363 @@
++/**
++ * Vim editing for the composer, with the text-editing mappings from ~/.config/nvim/lua/first/remap.lua.
++ * The engine is vendored vim-prosemirror (vendor/README.md). The composer starts in insert mode and
++ * returns to it whenever T3 replaces its content, so a new message can be typed right away.
++ */
++import { Extension } from "@tiptap/core";
++import { TextSelection, type EditorState } from "@tiptap/pm/state";
++import type { EditorView } from "@tiptap/pm/view";
++
++import {
++  getLastInternalClipboardContent,
++  setRegisterTarget,
++  type RegisterTarget,
++} from "./vendor/clipboard";
++import { pasteAfter, pasteBefore } from "./vendor/commands";
++import { createVimPlugin, vimPluginKey } from "./vendor/state";
++import type { VimState } from "./vendor/types";
++import { getVisualRange, updateVisualSelection } from "./vendor/visual";
++import "./vendor/vim-mode.css";
++
++/** `vim.g.mapleader = " "` */
++const LEADER = " ";
++/** nvim's default `timeoutlen`; the config doesn't change it. */
++const TIMEOUT_LEN_MS = 1000;
++
++const MODIFIER_KEYS = new Set(["Shift", "Control", "Alt", "Meta", "CapsLock"]);
++const LIST_ITEM_NODES = new Set(["listItem", "taskItem"]);
++
++interface MappingContext {
++  readonly view: EditorView;
++  readonly vim: VimState;
++  /** Runs a key through vim, like the right-hand side of a `noremap`. */
++  readonly feed: (key: string) => boolean;
++}
++
++type Mapping = (context: MappingContext) => void;
++
++const NORMAL_MAPPINGS: Readonly<Record<string, Mapping>> = {
++  // vim.keymap.set("n", "J", "mzJ`z")
++  J: joinKeepingCursor,
++  // vim.keymap.set("n", "nr", "nzzzv") and ("n", "pr", "Nzzzv"); n and N already center.
++  nr: ({ feed }) => feed("n"),
++  pr: ({ feed }) => feed("N"),
++  // vim.keymap.set("n", "<leader>y", "\"+y") and ("n", "<leader>Y", "\"+Y")
++  [`${LEADER}y`]: (context) => runWithRegister(context, "plus", "y"),
++  [`${LEADER}Y`]: (context) => runWithRegister(context, "plus", "Y"),
++  // vim.keymap.set("n", "<leader>d", "\"_d")
++  [`${LEADER}d`]: (context) => runWithRegister(context, "blackhole", "d"),
++  // vim.keymap.set("n", "Q", "<nop>")
++  Q: () => {},
++};
++
++const VISUAL_MAPPINGS: Readonly<Record<string, Mapping>> = {
++  // vim.keymap.set("v", "J", ":m '>+1<CR>gv=gv") and ("v", "K", ":m '<-2<CR>gv=gv")
++  J: (context) => moveSelectedLines(context, 1),
++  K: (context) => moveSelectedLines(context, -1),
++  // vim.keymap.set("v", "<leader>y", "\"+y")
++  [`${LEADER}y`]: (context) => runWithRegister(context, "plus", "y"),
++  // vim.keymap.set("v", "<leader>d", "\"_d")
++  [`${LEADER}d`]: (context) => runWithRegister(context, "blackhole", "d"),
++  // vim.keymap.set("x", "<leader>p", "\"_dP")
++  [`${LEADER}p`]: (context) => replaceSelection(context, "blackhole"),
++  // vim-prosemirror has no visual p or P. As in nvim, p puts the replaced text in the
++  // unnamed register and P leaves the register alone.
++  p: (context) => replaceSelection(context, "unnamed"),
++  P: (context) => replaceSelection(context, "blackhole"),
++};
++
++/** Keys typed toward a multi-key mapping, per editor. */
++interface PendingKeys {
++  keys: string[];
++  timer: ReturnType<typeof setTimeout> | null;
++}
++const pendingByVim = new WeakMap<VimState, PendingKeys>();
++
++function pendingFor(vim: VimState): PendingKeys {
++  let pending = pendingByVim.get(vim);
++  if (!pending) {
++    pending = { keys: [], timer: null };
++    pendingByVim.set(vim, pending);
++  }
++  return pending;
++}
++
++function takePendingKeys(vim: VimState): string[] {
++  const pending = pendingFor(vim);
++  if (pending.timer !== null) clearTimeout(pending.timer);
++  pending.timer = null;
++  const { keys } = pending;
++  pending.keys = [];
++  return keys;
++}
++
++/** A register chosen for one operator, such as `"_` in `<leader>d`, until the operator ends. */
++let registerHeld = false;
++
++function holdRegister(target: RegisterTarget) {
++  setRegisterTarget(target);
++  registerHeld = target !== "unnamed";
++}
++
++function releaseRegisterIfDone(vim: VimState) {
++  if (registerHeld && vim.operator === null) {
++    setRegisterTarget("unnamed");
++    registerHeld = false;
++  }
++}
++
++/** True when vim waits for no more keys, so a mapping may start here. */
++function isIdle(vim: VimState): boolean {
++  return (
++    vim.operator === null &&
++    !vim.findPending &&
++    !vim.ggPending &&
++    !vim.markPending &&
++    !vim.gotoMarkPending &&
++    vim.replacePendingCount === null &&
++    !vim.shiftRightPending &&
++    !vim.shiftLeftPending &&
++    !vim.zzPending
++  );
++}
++
++function mappingsFor(vim: VimState): Readonly<Record<string, Mapping>> | null {
++  if (vim.mode === "normal") return NORMAL_MAPPINGS;
++  if (vim.mode === "visual" || vim.mode === "visual-line") return VISUAL_MAPPINGS;
++  return null;
++}
++
++function runWithRegister({ vim, feed }: MappingContext, target: RegisterTarget, key: string) {
++  holdRegister(target);
++  feed(key);
++  releaseRegisterIfDone(vim);
++}
++
++function joinKeepingCursor({ view, feed }: MappingContext) {
++  const head = view.state.selection.head;
++  feed("J");
++  // J only edits after the cursor's line, so the old position is still the same character.
++  const pos = Math.min(head, view.state.doc.content.size);
++  try {
++    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, pos)));
++  } catch {
++    // Leave the cursor where J put it.
++  }
++}
++
++/**
++ * Moves the selected lines past the line below (1) or above (-1) and keeps them selected.
++ * A line is a block, as everywhere in vim-prosemirror; list items move as a whole.
++ */
++function moveSelectedLines({ view, vim }: MappingContext, direction: 1 | -1) {
++  const { state } = view;
++  if (vim.visualAnchor === null || vim.visualHead === null) return;
++  const { $from, $to } = state.selection;
++  const range = $from.blockRange($to, (node) => !LIST_ITEM_NODES.has(node.type.name));
++  if (!range) return;
++  const { parent, startIndex, endIndex, start, end } = range;
++  const tr = state.tr;
++  let shift: number;
++  if (direction === 1) {
++    if (endIndex >= parent.childCount) return;
++    const below = parent.child(endIndex);
++    tr.delete(end, end + below.nodeSize).insert(start, below);
++    shift = below.nodeSize;
++  } else {
++    if (startIndex === 0) return;
++    const above = parent.child(startIndex - 1);
++    tr.insert(end, above).delete(start - above.nodeSize, start);
++    shift = -above.nodeSize;
++  }
++  view.dispatch(tr.scrollIntoView());
++  vim.visualAnchor += shift;
++  vim.visualHead += shift;
++  // Line bounds come from the state it is given, so select against the moved document.
++  view.dispatch(updateVisualSelection(view.state, view.state.tr, vim, vim.visualHead));
++}
++
++/** Visual p, P and `"_dP`: replace the selection with the unnamed register. */
++function replaceSelection({ view, vim, feed }: MappingContext, replacedTextTarget: RegisterTarget) {
++  const register = getLastInternalClipboardContent();
++  const range = getVisualRange(view.state, vim);
++  if (!range) return;
++  if (register === null || (!register.text && !register.slice)) {
++    feed("Escape");
++    vim.statusMessage = 'E353: Nothing in register "';
++    return;
++  }
++  const deletesToEnd = range.to >= TextSelection.atEnd(view.state.doc).to;
++  holdRegister(replacedTextTarget);
++  try {
++    feed("d");
++  } finally {
++    setRegisterTarget("unnamed");
++    registerHeld = false;
++  }
++  const { state } = view;
++  const pos = state.selection.head;
++  // Deleting the last lines leaves the cursor on the line above them, so put below it.
++  const tr =
++    range.linewise && register.linewise && deletesToEnd
++      ? pasteAfter(state, pos, register, 1)
++      : pasteBefore(state, pos, register, 1);
++  if (tr.docChanged || tr.selectionSet) view.dispatch(tr);
++}
++
++function createMappingHandler() {
++  return function handleVimKeyDown(
++    view: EditorView,
++    event: KeyboardEvent,
++    vim: VimState,
++    next: (event: KeyboardEvent) => boolean,
++  ): boolean {
++    const feed = (key: string) => next(new KeyboardEvent("keydown", { key }));
++    const context: MappingContext = { view, vim, feed };
++    const finish = (handled: boolean) => {
++      releaseRegisterIfDone(vim);
++      return handled;
++    };
++    // Keys held for a mapping that never came run as typed, as after nvim's timeoutlen.
++    const replayPending = () => {
++      for (const key of takePendingKeys(vim)) feed(key);
++      releaseRegisterIfDone(vim);
++    };
++
++    if (event.isComposing || event.keyCode === 229) return false;
++    const mappings = mappingsFor(vim);
++    if (mappings === null || vim.searchActive) return finish(next(event));
++    if (MODIFIER_KEYS.has(event.key)) return false;
++    // Cmd and Alt shortcuts belong to the OS and the app (copy, paste, app commands).
++    if (event.metaKey || event.altKey) {
++      replayPending();
++      return false;
++    }
++
++    const idle = isIdle(vim);
++    const pending = pendingFor(vim);
++    if (event.ctrlKey) {
++      replayPending();
++      const handled = next(event);
++      // vim.keymap.set("n", "<C-d>", "<C-d>zz") and ("n", "<C-u>", "<C-u>zz")
++      if (handled && idle && vim.mode === "normal" && (event.key === "d" || event.key === "u")) {
++        feed("z");
++        feed("z");
++      }
++      return finish(handled);
++    }
++    if (event.key === "Escape") {
++      // With nothing to cancel, Escape belongs to T3, which stops the agent from an empty composer.
++      if (
++        pending.keys.length === 0 &&
++        vim.mode === "normal" &&
++        idle &&
++        vim.count === null &&
++        !vim.searchHighlightsVisible
++      ) {
++        return false;
++      }
++      takePendingKeys(vim);
++      return finish(next(event));
++    }
++    if (!idle) return finish(next(event));
++    // Backspace moves left in normal and visual mode, as in vim, instead of deleting.
++    if (event.key === "Backspace") {
++      replayPending();
++      feed("h");
++      return finish(true);
++    }
++    if (event.key.length !== 1) {
++      replayPending();
++      return finish(next(event));
++    }
++
++    const sequence = [...pending.keys, event.key].join("");
++    const waitsForMore = Object.keys(mappings).some(
++      (lhs) => lhs.length > sequence.length && lhs.startsWith(sequence),
++    );
++    if (waitsForMore) {
++      pending.keys.push(event.key);
++      if (pending.timer !== null) clearTimeout(pending.timer);
++      pending.timer = setTimeout(() => {
++        pending.timer = null;
++        if (view.isDestroyed) return;
++        const keys = takePendingKeys(vim);
++        const timedOut = mappingsFor(vim)?.[keys.join("")];
++        if (timedOut) timedOut(context);
++        else for (const key of keys) feed(key);
++        releaseRegisterIfDone(vim);
++      }, TIMEOUT_LEN_MS);
++      return true;
++    }
++    const mapping = mappings[sequence];
++    if (mapping) {
++      takePendingKeys(vim);
++      mapping(context);
++      return finish(true);
++    }
++    if (pending.keys.length > 0) {
++      // Not a mapping after all: run the held keys, then this key on its own.
++      replayPending();
++      return handleVimKeyDown(view, event, vim, next);
++    }
++    return finish(next(event));
++  };
++}
++
++/** True while a `/` search is typed, when every key, Enter included, belongs to vim. */
++export function isVimSearchActive(state: EditorState): boolean {
++  return vimPluginKey.getState(state)?.searchActive === true;
++}
++
++/** Puts the composer in insert mode, dropping any pending vim keys. */
++export function enterVimInsertMode(state: EditorState): void {
++  const vim = vimPluginKey.getState(state);
++  if (!vim) return;
++  takePendingKeys(vim);
++  setRegisterTarget("unnamed");
++  registerHeld = false;
++  vim.mode = "insert";
++  vim.visualAnchor = null;
++  vim.visualHead = null;
++  vim.searchActive = false;
++  vim.searchQuery = "";
++  vim.count = null;
++  vim.operator = null;
++  vim.findPending = false;
++  vim.findMotion = null;
++  vim.ggPending = false;
++  vim.markPending = false;
++  vim.gotoMarkPending = false;
++  vim.replacePendingCount = null;
++  vim.shiftRightPending = false;
++  vim.shiftLeftPending = false;
++  vim.zzPending = false;
++}
++
++export const ComposerVimExtension = Extension.create({
++  name: "composerVim",
++  // Ahead of the composer's own keymaps, so normal-mode keys such as Backspace reach vim first.
++  priority: 1000,
++  addProseMirrorPlugins() {
++    const { editor } = this;
++    const tryCommand = (run: () => boolean) => {
++      try {
++        return run();
++      } catch {
++        // Plain-text composers have no list nodes.
++        return false;
++      }
++    };
++    return [
++      createVimPlugin(
++        {
++          undo: () => editor.commands.undo(),
++          redo: () => editor.commands.redo(),
++          indent: () => tryCommand(() => editor.commands.sinkListItem("listItem")),
++          outdent: () => tryCommand(() => editor.commands.liftListItem("listItem")),
++        },
++        { initialMode: "insert", handleKeyDown: createMappingHandler() },
++      ),
++    ];
++  },
++});
+diff --git a/apps/web/src/vim/vendor/LICENSE b/apps/web/src/vim/vendor/LICENSE
+new file mode 100644
+index 00000000..fb3b5c90
+--- /dev/null
++++ b/apps/web/src/vim/vendor/LICENSE
+@@ -0,0 +1,21 @@
++MIT License
++
++Copyright (c) Kevin Christian
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
+diff --git a/apps/web/src/vim/vendor/README.md b/apps/web/src/vim/vendor/README.md
+new file mode 100644
+index 00000000..da528be4
+--- /dev/null
++++ b/apps/web/src/vim/vendor/README.md
+@@ -0,0 +1,22 @@
++# Vendored vim-prosemirror
++
++Source of [vim-prosemirror](https://github.com/KevinChristian30/vim-prosemirror)
++(MIT, published to npm as `vim-prosemirror`), copied from `src/extensions/vim/` at
++commit `e8b4eb69213012d5611a26b42cc940450217c9f6`. It is vendored rather than
++installed so the composer's vim layer can't change under us, and so the edits
++below stay small.
++
++Changes from upstream, each marked `t3-nvim:` in the code:
++
++- Imports use `@tiptap/pm/*` instead of `prosemirror-*`.
++- `clipboard.ts`: registers work as in nvim without `clipboard=unnamedplus`.
++  Yanks and deletes fill the unnamed register only. `setRegisterTarget("plus")`
++  also writes the system clipboard, and `"blackhole"` writes nothing.
++- `keyHandler.ts`: `p` and `P` paste the unnamed register, synchronously.
++- `state.ts`: `createVimPlugin` takes options for the starting mode and a
++  key handler that runs first, for the mappings in `../composerVim.ts`.
++- `vim-mode.css`: colors come from the app's theme variables.
++- Removed `index.ts` and `tiptap.ts`; `../composerVim.ts` replaces them.
++- Each `.ts` file starts with `// @ts-nocheck`, and the folder is excluded from
++  format and lint in `vite.config.ts`: upstream does not build under this repo's
++  strict index checks, and keeping its style keeps the diff from upstream small.
+diff --git a/apps/web/src/vim/vendor/clipboard.ts b/apps/web/src/vim/vendor/clipboard.ts
+new file mode 100644
+index 00000000..542560a5
+--- /dev/null
++++ b/apps/web/src/vim/vendor/clipboard.ts
+@@ -0,0 +1,781 @@
++// @ts-nocheck -- vendored vim-prosemirror predates this repo's strict index checks; see README.md.
++import {
++  Slice,
++  Fragment,
++  DOMParser as ProseMirrorDOMParser,
++  DOMSerializer,
++  Node as ProseMirrorNode,
++  Mark as ProseMirrorMark,
++} from '@tiptap/pm/model'
++import { EditorState } from '@tiptap/pm/state'
++import type { EditorView } from '@tiptap/pm/view'
++
++const VIM_PROSE_CLIPBOARD_MIME = 'application/x-vim-prose'
++
++interface SerializedClipboardPayload {
++  linewise: boolean
++  slice: ReturnType<Slice['toJSON']>
++}
++
++export interface ClipboardContent {
++  text: string
++  linewise: boolean
++  slice: Slice | null
++}
++
++type ClipboardSerializer = (
++  slice: Slice,
++) => { dom: HTMLElement; text: string; slice: Slice }
++
++let lastInternalClipboardContent: ClipboardContent | null = null
++let clipboardSerializer: ClipboardSerializer | null = null
++
++/**
++ * t3-nvim: nvim's registers, without `clipboard=unnamedplus`. Yanks, deletes
++ * and changes fill the unnamed register (`lastInternalClipboardContent`).
++ * `"+` also writes the system clipboard, and `"_` (the black hole) writes
++ * nothing. Callers select a target for one operation and then reset it.
++ */
++export type RegisterTarget = 'unnamed' | 'plus' | 'blackhole'
++let registerTarget: RegisterTarget = 'unnamed'
++
++export function setRegisterTarget(target: RegisterTarget): void {
++  registerTarget = target
++}
++
++export function isLinewiseClipboardText(text: string): boolean {
++  return text.endsWith('\n')
++}
++
++function normalizeClipboardWriteText(text: string, linewise: boolean): string {
++  if (!linewise) return text
++  return text.endsWith('\n') ? text : `${text}\n`
++}
++
++function textFromSlice(slice: Slice): string {
++  return slice.content.textBetween(0, slice.content.size, '\n', '\n')
++}
++
++function escapeHTML(text: string): string {
++  return text
++    .replace(/&/g, '&amp;')
++    .replace(/</g, '&lt;')
++    .replace(/>/g, '&gt;')
++    .replace(/"/g, '&quot;')
++    .replace(/'/g, '&#39;')
++}
++
++function unescapeMarkdownPunctuation(text: string): string {
++  return text.replace(/\\([\\`*_[\]{}()#+.!|-])/g, '$1')
++}
++
++function renderInlineMarkdownToHTML(input: string): string {
++  let html = escapeHTML(unescapeMarkdownPunctuation(input))
++  const codeTokens: string[] = []
++
++  html = html.replace(/`([^`]+)`/g, (_m, code: string) => {
++    const token = `__MD_CODE_${codeTokens.length}__`
++    codeTokens.push(`<code>${code}</code>`)
++    return token
++  })
++
++  html = html.replace(
++    /\[([^\]]+)\]\(([^)\s]+)\)/g,
++    (_m, label: string, href: string) => `<a href="${href}">${label}</a>`,
++  )
++  html = html.replace(/(\*\*|__)(.+?)\1/g, '<strong>$2</strong>')
++  html = html.replace(/(\*|_)([^*_]+?)\1/g, '<em>$2</em>')
++
++  return html.replace(/__MD_CODE_(\d+)__/g, (_m, idx: string) => {
++    const token = Number.parseInt(idx, 10)
++    return codeTokens[token] ?? ''
++  })
++}
++
++function isBlockMarkdownLine(line: string): boolean {
++  return (
++    /^\s{0,3}(#{1,6})\s+\S/.test(line) ||
++    /^\s{0,3}\d+[.)]\s+\S/.test(line) ||
++    /^\s{0,3}[-+*]\s+\S/.test(line) ||
++    /^\s{0,3}>+\s+\S/.test(line) ||
++    /^\s{0,3}```/.test(line)
++  )
++}
++
++function looksLikeStructuredMarkdown(text: string): boolean {
++  const normalized = text.replace(/\r\n?/g, '\n').trim()
++  if (!normalized) return false
++
++  const lines = normalized.split('\n')
++  const hasHeading = lines.some((line) => /^\s{0,3}(#{1,6})\s+\S/.test(line))
++  const hasOrderedList = lines.some((line) => /^\s{0,3}\d+[.)]\s+\S/.test(line))
++  const hasBulletList = lines.some((line) => /^\s{0,3}[-+*]\s+\S/.test(line))
++
++  if (hasHeading || hasOrderedList || hasBulletList) return true
++  return false
++}
++
++function markdownToHTML(markdown: string): string | null {
++  const normalized = markdown.replace(/\r\n?/g, '\n').trim()
++  if (!normalized) return null
++
++  const lines = normalized.split('\n')
++  const blocks: string[] = []
++
++  let i = 0
++  while (i < lines.length) {
++    const line = lines[i]
++
++    if (!line.trim()) {
++      i += 1
++      continue
++    }
++
++    const headingMatch = line.match(/^\s{0,3}(#{1,6})\s+(.*)$/)
++    if (headingMatch) {
++      const level = Math.min(6, headingMatch[1].length)
++      const content = renderInlineMarkdownToHTML(headingMatch[2].trim())
++      blocks.push(`<h${level}>${content}</h${level}>`)
++      i += 1
++      continue
++    }
++
++    const orderedMatch = line.match(/^\s{0,3}(\d+)[.)]\s+(.*)$/)
++    if (orderedMatch) {
++      const start = Number.parseInt(orderedMatch[1], 10) || 1
++      const items: string[] = []
++      let j = i
++      while (j < lines.length) {
++        const itemMatch = lines[j].match(/^\s{0,3}(\d+)[.)]\s+(.*)$/)
++        if (!itemMatch) break
++        items.push(`<li>${renderInlineMarkdownToHTML(itemMatch[2].trim())}</li>`)
++        j += 1
++      }
++      const startAttr = start > 1 ? ` start="${start}"` : ''
++      blocks.push(`<ol${startAttr}>${items.join('')}</ol>`)
++      i = j
++      continue
++    }
++
++    const bulletMatch = line.match(/^\s{0,3}[-+*]\s+(.*)$/)
++    if (bulletMatch) {
++      const items: string[] = []
++      let j = i
++      while (j < lines.length) {
++        const itemMatch = lines[j].match(/^\s{0,3}[-+*]\s+(.*)$/)
++        if (!itemMatch) break
++        items.push(`<li>${renderInlineMarkdownToHTML(itemMatch[1].trim())}</li>`)
++        j += 1
++      }
++      blocks.push(`<ul>${items.join('')}</ul>`)
++      i = j
++      continue
++    }
++
++    const paragraphLines: string[] = []
++    let j = i
++    while (j < lines.length && lines[j].trim() && !isBlockMarkdownLine(lines[j])) {
++      paragraphLines.push(lines[j].trim())
++      j += 1
++    }
++    const paragraphText = paragraphLines.join(' ')
++    if (paragraphText) {
++      blocks.push(`<p>${renderInlineMarkdownToHTML(paragraphText)}</p>`)
++    }
++    i = j
++  }
++
++  return blocks.length > 0 ? blocks.join('') : null
++}
++
++function isListNodeName(name: string): boolean {
++  return (
++    name === 'bulletList' ||
++    name === 'bullet_list' ||
++    name === 'orderedList' ||
++    name === 'ordered_list' ||
++    name === 'taskList' ||
++    name === 'task_list'
++  )
++}
++
++function isListItemNodeName(name: string): boolean {
++  return (
++    name === 'listItem' ||
++    name === 'list_item' ||
++    name === 'taskItem' ||
++    name === 'task_item'
++  )
++}
++
++function escapeMarkdownText(text: string): string {
++  return text.replace(/([\\`*_[\]{}()#+.!|-])/g, '\\$1')
++}
++
++function applyMarkdownMarks(text: string, marks: readonly ProseMirrorMark[]): string {
++  let result = escapeMarkdownText(text)
++  for (const mark of marks) {
++    const name = mark.type.name
++    if (name === 'code') {
++      result = `\`${text.replace(/`/g, '\\`')}\``
++      continue
++    }
++    if (name === 'bold' || name === 'strong') {
++      result = `**${result}**`
++      continue
++    }
++    if (name === 'italic' || name === 'em') {
++      result = `*${result}*`
++      continue
++    }
++    if (name === 'strike') {
++      result = `~~${result}~~`
++      continue
++    }
++    if (name === 'link') {
++      const href = typeof mark.attrs?.href === 'string' ? mark.attrs.href : ''
++      if (href) {
++        result = `[${result}](${href})`
++      }
++    }
++  }
++  return result
++}
++
++function renderInlineMarkdown(node: ProseMirrorNode): string {
++  const name = node.type.name
++  if (name === 'hardBreak' || name === 'hard_break') return '  \n'
++  if (node.isText) {
++    return applyMarkdownMarks(node.text ?? '', node.marks)
++  }
++  let out = ''
++  node.forEach((child) => {
++    out += renderInlineMarkdown(child)
++  })
++  return out
++}
++
++function indentMarkdownBlock(text: string, prefix: string): string {
++  return text
++    .split('\n')
++    .map((line) => `${prefix}${line}`)
++    .join('\n')
++}
++
++function renderListItemMarkdown(
++  item: ProseMirrorNode,
++  depth: number,
++  marker: string,
++): string {
++  const indent = '  '.repeat(depth)
++  const continuationIndent = `${indent}  `
++  const parts: string[] = []
++
++  item.forEach((child) => {
++    parts.push(renderNodeMarkdown(child, depth + 1))
++  })
++
++  const first = parts[0]?.trim() || ''
++  let out = `${indent}${marker} ${first}`
++
++  for (let i = 1; i < parts.length; i++) {
++    const part = parts[i]
++    if (!part) continue
++    out += `\n${indentMarkdownBlock(part, continuationIndent)}`
++  }
++
++  return out
++}
++
++function renderListMarkdown(node: ProseMirrorNode, depth: number): string {
++  const ordered = node.type.name === 'orderedList' || node.type.name === 'ordered_list'
++  const start = ordered && typeof node.attrs?.start === 'number' ? node.attrs.start : 1
++  const lines: string[] = []
++  let index = 0
++
++  node.forEach((child) => {
++    if (!isListItemNodeName(child.type.name)) {
++      lines.push(renderNodeMarkdown(child, depth))
++      return
++    }
++    const isTask = child.type.name === 'taskItem' || child.type.name === 'task_item'
++    const marker = isTask
++      ? child.attrs?.checked
++        ? '- [x]'
++        : '- [ ]'
++      : ordered
++        ? `${start + index}.`
++        : '-'
++    lines.push(renderListItemMarkdown(child, depth, marker))
++    index += 1
++  })
++
++  return lines.join('\n')
++}
++
++function renderNodeMarkdown(node: ProseMirrorNode, depth: number = 0): string {
++  const name = node.type.name
++
++  if (isListNodeName(name)) {
++    return renderListMarkdown(node, depth)
++  }
++
++  if (name === 'paragraph') {
++    return renderInlineMarkdown(node)
++  }
++
++  if (name === 'heading') {
++    const level =
++      typeof node.attrs?.level === 'number'
++        ? Math.max(1, Math.min(6, node.attrs.level))
++        : 1
++    return `${'#'.repeat(level)} ${renderInlineMarkdown(node)}`
++  }
++
++  if (name === 'blockquote') {
++    const content = renderFragmentMarkdown(node.content, depth)
++    return indentMarkdownBlock(content, '> ')
++  }
++
++  if (name === 'codeBlock' || name === 'code_block') {
++    const language =
++      typeof node.attrs?.language === 'string' ? node.attrs.language : ''
++    return `\`\`\`${language}\n${node.textContent}\n\`\`\``
++  }
++
++  if (name === 'horizontalRule' || name === 'horizontal_rule') {
++    return '---'
++  }
++
++  if (node.isTextblock || node.isInline) {
++    return renderInlineMarkdown(node)
++  }
++
++  return renderFragmentMarkdown(node.content, depth)
++}
++
++function renderFragmentMarkdown(
++  fragment: ProseMirrorNode['content'],
++  depth: number = 0,
++): string {
++  const parts: Array<{ name: string; value: string }> = []
++  fragment.forEach((child) => {
++    const rendered = renderNodeMarkdown(child, depth).trimEnd()
++    if (rendered) {
++      parts.push({ name: child.type.name, value: rendered })
++    }
++  })
++  if (parts.length === 0) return ''
++
++  let out = parts[0].value
++  for (let i = 1; i < parts.length; i++) {
++    const prev = parts[i - 1]
++    const current = parts[i]
++    const compactListJoin =
++      (isListNodeName(prev.name) && isListNodeName(current.name)) ||
++      (isListItemNodeName(prev.name) && isListItemNodeName(current.name)) ||
++      (isListNodeName(prev.name) && isListItemNodeName(current.name)) ||
++      (isListItemNodeName(prev.name) && isListNodeName(current.name))
++    out += compactListJoin ? `\n${current.value}` : `\n\n${current.value}`
++  }
++
++  return out
++}
++
++function serializeSliceToMarkdown(slice: Slice): string | null {
++  const markdown = renderFragmentMarkdown(slice.content).trim()
++  return markdown || null
++}
++
++function isListContainerNodeName(name: string): boolean {
++  return (
++    name === 'orderedList' ||
++    name === 'ordered_list' ||
++    name === 'bulletList' ||
++    name === 'bullet_list' ||
++    name === 'taskList' ||
++    name === 'task_list'
++  )
++}
++
++function findBestLinewiseWrapper(
++  state: EditorState,
++  from: number,
++  to: number,
++  slice: Slice,
++) {
++  const $from = state.doc.resolve(from)
++  const $to = state.doc.resolve(to)
++  const maxDepth = Math.min($from.depth, $to.depth)
++
++  // Prefer preserving the explicit list container type when linewise content
++  // came from list items (ordered vs unordered/task).
++  for (let depth = maxDepth; depth >= 1; depth--) {
++    if ($from.node(depth) !== $to.node(depth)) continue
++    const node = $from.node(depth)
++    if (
++      isListContainerNodeName(node.type.name) &&
++      node.type.validContent(slice.content)
++    ) {
++      return node
++    }
++  }
++
++  const sharedDepth = $from.sharedDepth(to)
++  if (sharedDepth < 1) return null
++  const sharedParent = $from.node(sharedDepth)
++  if (!sharedParent.isBlock || !sharedParent.type.validContent(slice.content)) {
++    return null
++  }
++  return sharedParent
++}
++
++function getClipboardSlice(
++  state: EditorState,
++  from: number,
++  to: number,
++  linewise: boolean,
++): Slice {
++  const slice = state.doc.slice(from, to)
++  if (!linewise || (slice.openStart === 0 && slice.openEnd === 0)) {
++    return slice
++  }
++
++  try {
++    const parent = findBestLinewiseWrapper(state, from, to, slice)
++    if (!parent) {
++      return slice
++    }
++    const wrapped = parent.type.create(parent.attrs, slice.content, parent.marks)
++    return new Slice(Fragment.from(wrapped), 0, 0)
++  } catch {
++    return slice
++  }
++}
++
++function serializeSliceToHTML(state: EditorState, slice: Slice): string | null {
++  if (typeof document === 'undefined') return null
++
++  try {
++    const serializer = DOMSerializer.fromSchema(state.schema)
++    const container = document.createElement('div')
++    container.appendChild(serializer.serializeFragment(slice.content))
++    return container.innerHTML || null
++  } catch {
++    return null
++  }
++}
++
++function parseHTMLToSlice(state: EditorState, html: string): Slice | null {
++  if (typeof document === 'undefined') return null
++
++  try {
++    const parser = ProseMirrorDOMParser.fromSchema(state.schema)
++    const container = document.createElement('div')
++    container.innerHTML = html
++    return parser.parseSlice(container, { preserveWhitespace: true })
++  } catch {
++    return null
++  }
++}
++
++function parseMarkdownToSlice(state: EditorState, markdown: string): Slice | null {
++  const html = markdownToHTML(markdown)
++  if (!html) return null
++  return parseHTMLToSlice(state, html)
++}
++
++function parseSerializedClipboardPayload(
++  state: EditorState,
++  raw: string,
++): SerializedClipboardPayload | null {
++  try {
++    const parsed = JSON.parse(raw) as {
++      linewise?: unknown
++      slice?: unknown
++    }
++    if (typeof parsed.linewise !== 'boolean' || !parsed.slice) {
++      return null
++    }
++    Slice.fromJSON(state.schema, parsed.slice)
++    return {
++      linewise: parsed.linewise,
++      slice: parsed.slice as ReturnType<Slice['toJSON']>,
++    }
++  } catch {
++    return null
++  }
++}
++
++async function readClipboardType(
++  item: ClipboardItem,
++  type: string,
++): Promise<string | null> {
++  if (!item.types.includes(type)) return null
++  try {
++    const blob = await item.getType(type)
++    return await blob.text()
++  } catch {
++    return null
++  }
++}
++
++function normalizeClipboardReadText(text: string): string {
++  return text.replace(/\r\n?/g, '\n')
++}
++
++export function getLinewiseClipboardLines(text: string): string[] {
++  const normalized = normalizeClipboardReadText(text)
++  const withoutTrailingNewline = normalized.endsWith('\n')
++    ? normalized.slice(0, -1)
++    : normalized
++  return withoutTrailingNewline.length > 0
++    ? withoutTrailingNewline.split('\n')
++    : ['']
++}
++
++export function setClipboardSerializerFromView(view: EditorView | null): void {
++  if (!view) {
++    clipboardSerializer = null
++    return
++  }
++  clipboardSerializer = (slice: Slice) => view.serializeForClipboard(slice)
++}
++
++export async function writeSystemClipboardRange(
++  state: EditorState,
++  from: number,
++  to: number,
++  linewise: boolean = false,
++): Promise<boolean> {
++  // t3-nvim: read the target before the first await; callers reset it right after this call.
++  const target = registerTarget
++  if (target === 'blackhole') return false
++
++  const slice = getClipboardSlice(state, from, to, linewise)
++  let clipboardSlice = slice
++  let text = normalizeClipboardWriteText(
++    state.doc.textBetween(from, to, '\n', '\n'),
++    linewise,
++  )
++  let html = serializeSliceToHTML(state, slice)
++
++  if (clipboardSerializer) {
++    try {
++      const serialized = clipboardSerializer(slice)
++      clipboardSlice = serialized.slice
++      text = normalizeClipboardWriteText(serialized.text, linewise)
++      html = serialized.dom.innerHTML || html
++    } catch {
++      // Fall back to local serializers.
++    }
++  }
++
++  const markdown = serializeSliceToMarkdown(clipboardSlice)
++  const markdownText = markdown
++    ? normalizeClipboardWriteText(markdown, linewise)
++    : null
++  // `text/plain` stays the literal text: Markdown escaping would leak
++  // backslashes into every plain-text destination. Markdown-aware apps read
++  // the `text/markdown` flavour instead.
++  const plainText = text
++
++  lastInternalClipboardContent = {
++    text: plainText,
++    linewise,
++    slice: clipboardSlice,
++  }
++
++  // t3-nvim: only `"+` reaches the system clipboard.
++  if (target !== 'plus') return true
++  if (typeof navigator === 'undefined' || !navigator.clipboard) {
++    return false
++  }
++
++  if (
++    navigator.clipboard.write &&
++    typeof ClipboardItem !== 'undefined' &&
++    typeof Blob !== 'undefined'
++  ) {
++    try {
++      const payload: SerializedClipboardPayload = {
++        linewise,
++        slice: clipboardSlice.toJSON(),
++      }
++      const clipboardData: Record<string, Blob> = {
++        'text/plain': new Blob([plainText], { type: 'text/plain' }),
++        [VIM_PROSE_CLIPBOARD_MIME]: new Blob([JSON.stringify(payload)], {
++          type: VIM_PROSE_CLIPBOARD_MIME,
++        }),
++      }
++      if (html) {
++        clipboardData['text/html'] = new Blob([html], { type: 'text/html' })
++      }
++      if (markdownText) {
++        clipboardData['text/markdown'] = new Blob([markdownText], {
++          type: 'text/markdown',
++        })
++        clipboardData['text/x-markdown'] = new Blob([markdownText], {
++          type: 'text/x-markdown',
++        })
++      }
++      await navigator.clipboard.write([new ClipboardItem(clipboardData)])
++      return true
++    } catch {
++      // Fall through to plain-text writeText fallback.
++    }
++  }
++
++  if (!navigator.clipboard.writeText) return false
++  try {
++    await navigator.clipboard.writeText(plainText)
++    return true
++  } catch {
++    return false
++  }
++}
++
++export async function writeSystemClipboardText(
++  text: string,
++  linewise: boolean = false,
++): Promise<boolean> {
++  // t3-nvim: same register targets as writeSystemClipboardRange.
++  const target = registerTarget
++  if (target === 'blackhole') return false
++  const normalizedText = normalizeClipboardWriteText(text, linewise)
++  lastInternalClipboardContent = {
++    text: normalizedText,
++    linewise,
++    slice: null,
++  }
++
++  if (target !== 'plus') return true
++  if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
++    return false
++  }
++
++  try {
++    await navigator.clipboard.writeText(normalizedText)
++    return true
++  } catch {
++    return false
++  }
++}
++
++export function getLastInternalClipboardContent(): ClipboardContent | null {
++  return lastInternalClipboardContent
++}
++
++export async function readSystemClipboardContent(
++  state: EditorState,
++): Promise<ClipboardContent | null> {
++  if (typeof navigator === 'undefined' || !navigator.clipboard) {
++    return null
++  }
++
++  if (navigator.clipboard.read) {
++    try {
++      const items = await navigator.clipboard.read()
++      for (const item of items) {
++        const text = normalizeClipboardReadText(
++          (await readClipboardType(item, 'text/plain')) ?? '',
++        )
++
++        const serialized = await readClipboardType(item, VIM_PROSE_CLIPBOARD_MIME)
++        if (serialized) {
++          const payload = parseSerializedClipboardPayload(state, serialized)
++          if (payload) {
++            const slice = Slice.fromJSON(state.schema, payload.slice)
++            const normalizedText = text || normalizeClipboardWriteText(textFromSlice(slice), payload.linewise)
++            return {
++              text: normalizedText,
++              linewise: payload.linewise,
++              slice,
++            }
++          }
++        }
++
++        const html = await readClipboardType(item, 'text/html')
++        if (html) {
++          const slice = parseHTMLToSlice(state, html)
++          if (slice) {
++            return {
++              text,
++              linewise: isLinewiseClipboardText(text),
++              slice,
++            }
++          }
++        }
++
++        const markdown =
++          (await readClipboardType(item, 'text/markdown')) ??
++          (await readClipboardType(item, 'text/x-markdown'))
++        if (markdown) {
++          const slice = parseMarkdownToSlice(state, markdown)
++          if (slice) {
++            return {
++              text: markdown,
++              linewise:
++                isLinewiseClipboardText(markdown) ||
++                looksLikeStructuredMarkdown(markdown),
++              slice,
++            }
++          }
++        }
++
++        if (text) {
++          if (looksLikeStructuredMarkdown(text)) {
++            const markdownSlice = parseMarkdownToSlice(state, text)
++            if (markdownSlice) {
++              return {
++                text,
++                linewise:
++                  isLinewiseClipboardText(text) || looksLikeStructuredMarkdown(text),
++                slice: markdownSlice,
++              }
++            }
++          }
++
++          return {
++            text,
++            linewise: isLinewiseClipboardText(text),
++            slice: null,
++          }
++        }
++      }
++    } catch {
++      // Fall through to readText fallback.
++    }
++  }
++
++  const rawText = await readSystemClipboardText()
++  if (rawText === null) return null
++  const text = normalizeClipboardReadText(rawText)
++  if (looksLikeStructuredMarkdown(text)) {
++    const markdownSlice = parseMarkdownToSlice(state, text)
++    if (markdownSlice) {
++      return {
++        text,
++        linewise: isLinewiseClipboardText(text) || looksLikeStructuredMarkdown(text),
++        slice: markdownSlice,
++      }
++    }
++  }
++  return {
++    text,
++    linewise: isLinewiseClipboardText(text),
++    slice: null,
++  }
++}
++
++export async function readSystemClipboardText(): Promise<string | null> {
++  if (typeof navigator === 'undefined' || !navigator.clipboard?.readText) {
++    return null
++  }
++
++  try {
++    return await navigator.clipboard.readText()
++  } catch {
++    return null
++  }
++}
+diff --git a/apps/web/src/vim/vendor/commands.ts b/apps/web/src/vim/vendor/commands.ts
+new file mode 100644
+index 00000000..f3a74e75
+--- /dev/null
++++ b/apps/web/src/vim/vendor/commands.ts
+@@ -0,0 +1,426 @@
++// @ts-nocheck -- vendored vim-prosemirror predates this repo's strict index checks; see README.md.
++import {
++  EditorState,
++  Transaction,
++  TextSelection,
++  Selection,
++} from '@tiptap/pm/state'
++import { Node as ProseMirrorNode, ResolvedPos, Slice } from '@tiptap/pm/model'
++import { VimState } from './types'
++import { lineEndAt, paragraphBounds } from './utils'
++import {
++  ClipboardContent,
++  getLinewiseClipboardLines,
++  writeSystemClipboardRange,
++} from './clipboard'
++
++interface ListItemContext {
++  $pos: ResolvedPos
++  depth: number
++  node: ProseMirrorNode
++}
++
++function getListItemContext(state: EditorState, pos: number): ListItemContext | null {
++  let $pos = state.doc.resolve(pos)
++  if ($pos.depth === 0) {
++    if (pos < state.doc.content.size) {
++      $pos = state.doc.resolve(pos + 1)
++    } else if (pos > 0) {
++      $pos = state.doc.resolve(pos - 1)
++    } else {
++      return null
++    }
++  }
++
++  return findListItemAtDepth($pos)
++}
++
++function findListItemAtDepth($pos: ResolvedPos): ListItemContext | null {
++  for (let depth = $pos.depth; depth >= 1; depth--) {
++    const node = $pos.node(depth)
++    const name = node.type.name
++    if (
++      name === 'listItem' ||
++      name === 'list_item' ||
++      name === 'taskItem' ||
++      name === 'task_item'
++    ) {
++      return { $pos, depth, node }
++    }
++  }
++  return null
++}
++
++function setSelectionInsideInsertedNode(
++  tr: Transaction,
++  insertPos: number,
++): void {
++  try {
++    const $inside = tr.doc.resolve(insertPos + 1)
++    const selection = Selection.findFrom($inside, 1, true)
++    if (selection) {
++      tr.setSelection(selection)
++      return
++    }
++    tr.setSelection(TextSelection.create(tr.doc, insertPos + 1))
++  } catch {
++    // leave as-is
++  }
++}
++
++function repeatText(text: string, count: number): string {
++  return count > 1 ? text.repeat(count) : text
++}
++
++function insertSliceRepeated(
++  tr: Transaction,
++  insertPos: number,
++  slice: Slice,
++  count: number,
++): number {
++  let currentInsertPos = insertPos
++  for (let i = 0; i < count; i++) {
++    const beforeSize = tr.doc.content.size
++    tr.setSelection(TextSelection.create(tr.doc, currentInsertPos))
++    tr.replaceSelection(slice)
++    const insertedSize = tr.doc.content.size - beforeSize
++    if (insertedSize <= 0) break
++    currentInsertPos = tr.selection.to
++  }
++  return currentInsertPos
++}
++
++function insertLinewiseSlice(
++  state: EditorState,
++  insertPos: number,
++  slice: Slice,
++  count: number,
++): Transaction | null {
++  const tr = state.tr
++  try {
++    const endPos = insertSliceRepeated(tr, insertPos, slice, count)
++    if (endPos <= insertPos) return null
++    setSelectionInsideInsertedNode(tr, insertPos)
++    return tr
++  } catch {
++    return null
++  }
++}
++
++function insertInlineSlice(
++  state: EditorState,
++  insertPos: number,
++  slice: Slice,
++  count: number,
++  placeCursorAtStart: boolean,
++): Transaction | null {
++  const tr = state.tr
++  try {
++    const endPos = insertSliceRepeated(tr, insertPos, slice, count)
++    if (endPos <= insertPos) return null
++    const selectionPos = placeCursorAtStart
++      ? insertPos
++      : Math.max(insertPos, endPos - 1)
++    tr.setSelection(TextSelection.create(tr.doc, selectionPos))
++    return tr
++  } catch {
++    return null
++  }
++}
++
++function insertLinewiseText(
++  state: EditorState,
++  insertPos: number,
++  clipboardText: string,
++  count: number,
++): Transaction {
++  const paragraphType = state.schema.nodes.paragraph
++  if (!paragraphType) return state.tr
++
++  const tr = state.tr
++  const lines = getLinewiseClipboardLines(clipboardText)
++  let currentInsertPos = insertPos
++
++  for (let i = 0; i < count; i++) {
++    for (const line of lines) {
++      const node = paragraphType.create(
++        null,
++        line ? state.schema.text(line) : undefined,
++      )
++      tr.insert(currentInsertPos, node)
++      currentInsertPos += node.nodeSize
++    }
++  }
++
++  setSelectionInsideInsertedNode(tr, insertPos)
++  return tr
++}
++
++/**
++ * Delete character under cursor (x command).
++ */
++export function deleteChar(
++  state: EditorState,
++  pos: number,
++  _vimState: VimState,
++  count: number = 1,
++): Transaction {
++  const lineE = lineEndAt(state, pos)
++  const to = Math.min(pos + count, lineE)
++
++  if (pos >= lineE) {
++    // Nothing to delete, return no-op
++    return state.tr
++  }
++
++  void writeSystemClipboardRange(state, pos, to, false)
++
++  const tr = state.tr.delete(pos, to)
++  const newPos = Math.min(pos, tr.doc.content.size)
++  try {
++    tr.setSelection(TextSelection.create(tr.doc, newPos))
++  } catch {
++    // leave as-is
++  }
++  return tr
++}
++
++/**
++ * Paste after cursor (p command).
++ */
++export function pasteAfter(
++  state: EditorState,
++  pos: number,
++  clipboard: ClipboardContent,
++  count: number = 1,
++): Transaction {
++  if (!clipboard.text && !clipboard.slice) return state.tr
++
++  if (clipboard.linewise) {
++    // Find the top-level block boundary to insert after
++    let $pos = state.doc.resolve(pos)
++    if ($pos.depth === 0 && pos < state.doc.content.size) {
++      $pos = state.doc.resolve(pos + 1)
++    }
++    const insertPos = $pos.depth >= 1 ? $pos.after(1) : state.doc.content.size
++    if (clipboard.slice) {
++      const richTr = insertLinewiseSlice(state, insertPos, clipboard.slice, count)
++      if (richTr) return richTr
++    }
++    if (!clipboard.text) return state.tr
++    return insertLinewiseText(state, insertPos, clipboard.text, count)
++  } else {
++    const insertPos = pos + 1
++    const clampedPos = Math.min(insertPos, lineEndAt(state, pos))
++    if (clipboard.slice) {
++      const richTr = insertInlineSlice(
++        state,
++        clampedPos,
++        clipboard.slice,
++        count,
++        false,
++      )
++      if (richTr) return richTr
++    }
++    if (!clipboard.text) return state.tr
++    // Insert text after cursor
++    const textToInsert = repeatText(clipboard.text, count)
++    const tr = state.tr.insertText(textToInsert, clampedPos)
++    // Position cursor at end of inserted text
++    const newPos = clampedPos + textToInsert.length - 1
++    try {
++      tr.setSelection(
++        TextSelection.create(tr.doc, Math.max(clampedPos, newPos)),
++      )
++    } catch {
++      // leave as-is
++    }
++    return tr
++  }
++}
++
++/**
++ * Paste before cursor (P command).
++ */
++export function pasteBefore(
++  state: EditorState,
++  pos: number,
++  clipboard: ClipboardContent,
++  count: number = 1,
++): Transaction {
++  if (!clipboard.text && !clipboard.slice) return state.tr
++
++  if (clipboard.linewise) {
++    // Find the top-level block boundary to insert before
++    let $pos = state.doc.resolve(pos)
++    if ($pos.depth === 0 && pos < state.doc.content.size) {
++      $pos = state.doc.resolve(pos + 1)
++    }
++    const insertPos = $pos.depth >= 1 ? $pos.before(1) : 0
++    if (clipboard.slice) {
++      const richTr = insertLinewiseSlice(state, insertPos, clipboard.slice, count)
++      if (richTr) return richTr
++    }
++    if (!clipboard.text) return state.tr
++    return insertLinewiseText(state, insertPos, clipboard.text, count)
++  } else {
++    if (clipboard.slice) {
++      const richTr = insertInlineSlice(state, pos, clipboard.slice, count, true)
++      if (richTr) return richTr
++    }
++    if (!clipboard.text) return state.tr
++    // Insert text before cursor
++    const textToInsert = repeatText(clipboard.text, count)
++    const tr = state.tr.insertText(textToInsert, pos)
++    // Position cursor at the start of inserted text
++    try {
++      tr.setSelection(TextSelection.create(tr.doc, pos))
++    } catch {
++      // leave as-is
++    }
++    return tr
++  }
++}
++
++/**
++ * Replace count characters under the cursor (r command).
++ */
++export function replaceChars(
++  state: EditorState,
++  pos: number,
++  char: string,
++  count: number = 1,
++): Transaction {
++  const lineE = lineEndAt(state, pos)
++  if (pos >= lineE) return state.tr
++
++  const to = Math.min(pos + count, lineE)
++  const replaceCount = to - pos
++  if (replaceCount <= 0) return state.tr
++
++  const tr = state.tr.insertText(char.repeat(replaceCount), pos, to)
++  const newPos = pos + replaceCount - 1
++  try {
++    tr.setSelection(TextSelection.create(tr.doc, newPos))
++  } catch {
++    // leave as-is
++  }
++  return tr
++}
++
++/**
++ * Open line below and enter insert mode (o command).
++ */
++export function openLineBelow(
++  state: EditorState,
++  pos: number,
++  vimState: VimState,
++): Transaction {
++  const listItemContext = getListItemContext(state, pos)
++  if (listItemContext) {
++    const { $pos, depth, node } = listItemContext
++    const tr = state.tr
++    const insertPos = $pos.after(depth)
++    const newListItem = node.type.createAndFill(node.attrs)
++    if (newListItem) {
++      tr.insert(insertPos, newListItem)
++      setSelectionInsideInsertedNode(tr, insertPos)
++      vimState.mode = 'insert'
++      return tr
++    }
++  }
++
++  const bounds = paragraphBounds(state, pos)
++  const insertPos = bounds.to
++  const paragraphType = state.schema.nodes.paragraph
++  if (!paragraphType) return state.tr
++
++  const tr = state.tr
++  const newNode = paragraphType.create()
++  tr.insert(insertPos, newNode)
++
++  // Move cursor into the new paragraph
++  setSelectionInsideInsertedNode(tr, insertPos)
++
++  vimState.mode = 'insert'
++  return tr
++}
++
++/**
++ * Open line above and enter insert mode (O command).
++ */
++export function openLineAbove(
++  state: EditorState,
++  pos: number,
++  vimState: VimState,
++): Transaction {
++  const listItemContext = getListItemContext(state, pos)
++  if (listItemContext) {
++    const { $pos, depth, node } = listItemContext
++    const tr = state.tr
++    const insertPos = $pos.before(depth)
++    const newListItem = node.type.createAndFill(node.attrs)
++    if (newListItem) {
++      tr.insert(insertPos, newListItem)
++      setSelectionInsideInsertedNode(tr, insertPos)
++      vimState.mode = 'insert'
++      return tr
++    }
++  }
++
++  const bounds = paragraphBounds(state, pos)
++  const insertPos = bounds.from
++  const paragraphType = state.schema.nodes.paragraph
++  if (!paragraphType) return state.tr
++
++  const tr = state.tr
++  const newNode = paragraphType.create()
++  tr.insert(insertPos, newNode)
++
++  // Move cursor into the new paragraph
++  setSelectionInsideInsertedNode(tr, insertPos)
++
++  vimState.mode = 'insert'
++  return tr
++}
++
++/**
++ * Join current line with next line (J command).
++ */
++export function joinLines(
++  state: EditorState,
++  pos: number,
++  count: number = 1,
++): Transaction {
++  const tr = state.tr
++  let currentPos = pos
++
++  for (let i = 0; i < count; i++) {
++    const $pos = tr.doc.resolve(currentPos)
++    const lineE = $pos.end($pos.depth)
++    const afterNode = $pos.after($pos.depth)
++
++    // Check if there's a next paragraph
++    if (afterNode >= tr.doc.content.size) break
++
++    // Check if we need to add a space
++    const lastChar =
++      lineE > $pos.start($pos.depth) ? tr.doc.textBetween(lineE - 1, lineE) : ''
++    const needsSpace = lastChar !== '' && lastChar !== ' '
++
++    // Delete the boundary between paragraphs
++    // The boundary is from the end of current paragraph node to the start of text in next paragraph
++    const nextNodePos = afterNode + 1 // start of next paragraph text
++    try {
++      if (needsSpace) {
++        tr.replaceWith(lineE, nextNodePos, state.schema.text(' '))
++      } else {
++        tr.delete(lineE, nextNodePos)
++      }
++    } catch {
++      break
++    }
++  }
++
++  return tr
++}
+diff --git a/apps/web/src/vim/vendor/keyHandler.ts b/apps/web/src/vim/vendor/keyHandler.ts
+new file mode 100644
+index 00000000..461bdd9c
+--- /dev/null
++++ b/apps/web/src/vim/vendor/keyHandler.ts
+@@ -0,0 +1,2011 @@
++// @ts-nocheck -- vendored vim-prosemirror predates this repo's strict index checks; see README.md.
++import {
++  EditorState,
++  Transaction,
++  TextSelection,
++  Selection,
++} from '@tiptap/pm/state'
++import { EditorView } from '@tiptap/pm/view'
++import { VimState, VimEditorCommands, RepeatableAction } from './types'
++import {
++  motionLeft,
++  motionRight,
++  motionDown,
++  motionUp,
++  motionLineStart,
++  motionFirstNonBlank,
++  motionLineEnd,
++  motionDocStart,
++  motionDocEnd,
++  motionWordForward,
++  motionWordBackward,
++  motionWordEnd,
++  motionWORDForward,
++  motionWORDBackward,
++  motionWORDEnd,
++  motionWordEndBackward,
++  motionFirstNonBlankAt,
++  motionLastNonBlankAt,
++  motionParagraphForward,
++  motionParagraphBackward,
++  motionMatchingBracket,
++  motionFindCharForward,
++  motionFindCharBackward,
++  motionTillCharForward,
++  motionTillCharBackward,
++  motionHalfPageDown,
++  motionHalfPageUp,
++  motionFullPageDown,
++  motionFullPageUp,
++} from './motions'
++import {
++  resolveTextObject,
++  executeDelete,
++  executeYank,
++  executeChange,
++  deleteLines,
++  yankLines,
++  changeLines,
++} from './operators'
++import {
++  deleteChar,
++  pasteAfter,
++  pasteBefore,
++  replaceChars,
++  openLineBelow,
++  openLineAbove,
++  joinLines,
++} from './commands'
++import { updateVisualSelection, getVisualRange } from './visual'
++import {
++  lineStartAt,
++  lineEndAt,
++  firstNonBlank,
++  findAllMatches,
++  findNextMatch,
++  findPrevMatch,
++  wordUnderCursor,
++} from './utils'
++import {
++  ClipboardContent,
++  getLastInternalClipboardContent,
++  setClipboardSerializerFromView,
++} from './clipboard'
++
++function clearPendingState(vimState: VimState) {
++  vimState.count = null
++  vimState.operator = null
++  vimState.findPending = false
++  vimState.findMotion = null
++  vimState.ggPending = false
++  vimState.goalColumn = null
++  vimState.zzPending = false
++  vimState.shiftRightPending = false
++  vimState.shiftLeftPending = false
++  vimState.markPending = false
++  vimState.gotoMarkPending = false
++  vimState.replacePendingCount = null
++}
++
++function getEffectiveCount(vimState: VimState): number {
++  return vimState.count ?? 1
++}
++
++function getReplaceInputChar(event: KeyboardEvent): string | null {
++  if (event.key === 'Tab') return '\t'
++  if (event.key.length === 1 && !event.ctrlKey && !event.metaKey) {
++    return event.key
++  }
++  return null
++}
++
++function updateStatus(view: EditorView, vimState: VimState, status: string) {
++  vimState.statusMessage = status
++  view.dispatch(view.state.tr)
++}
++
++/**
++ * t3-nvim: p and P paste the unnamed register, as nvim does without
++ * `clipboard=unnamedplus`. Reading it is synchronous, unlike the system
++ * clipboard the upstream version read.
++ */
++function pasteFromClipboard(
++  view: EditorView,
++  vimState: VimState,
++  count: number,
++  before: boolean,
++) {
++  const clipboard: ClipboardContent | null = getLastInternalClipboardContent()
++  if (clipboard === null || (!clipboard.text && !clipboard.slice)) {
++    updateStatus(view, vimState, 'E353: Nothing in register "')
++    return
++  }
++
++  const state = view.state
++  const pos = state.selection.$head.pos
++  const tr = before
++    ? pasteBefore(state, pos, clipboard, count)
++    : pasteAfter(state, pos, clipboard, count)
++  if (tr.docChanged || tr.selectionSet) {
++    view.dispatch(tr)
++  }
++}
++
++/**
++ * Apply a motion N times, returning the final position.
++ */
++function applyMotionNTimes(
++  state: EditorState,
++  pos: number,
++  count: number,
++  motionFn: (state: EditorState, pos: number) => number,
++): number {
++  let current = pos
++  for (let i = 0; i < count; i++) {
++    current = motionFn(state, current)
++  }
++  return current
++}
++
++/**
++ * Move cursor to position, clamping to valid range.
++ */
++function moveCursor(state: EditorState, pos: number): Transaction {
++  const clamped = Math.max(0, Math.min(pos, state.doc.content.size))
++  const tr = state.tr
++  try {
++    tr.setSelection(TextSelection.create(tr.doc, clamped))
++  } catch {
++    // If position is invalid (e.g. inside a node boundary), try to find nearest valid position
++    try {
++      const $pos = state.doc.resolve(clamped)
++      tr.setSelection(TextSelection.create(tr.doc, $pos.pos))
++    } catch {
++      // leave selection unchanged
++    }
++  }
++  tr.scrollIntoView()
++  return tr
++}
++
++/**
++ * Find the nearest scrollable ancestor of an element (including the element
++ * itself), stopping short of the document body/root so the outer page is never
++ * scrolled. The editable element rarely scrolls itself — the surrounding app
++ * usually wraps it in an `overflow: auto` container — so `zz`, search, and mark
++ * recentering must target that ancestor rather than `view.dom`.
++ */
++function getScrollableAncestor(el: HTMLElement): HTMLElement | null {
++  const doc = el.ownerDocument
++  const win = doc.defaultView
++  if (!win) return null
++  const body = doc.body
++  const root = doc.documentElement
++
++  let node: HTMLElement | null = el
++  while (node && node !== body && node !== root) {
++    const overflowY = win.getComputedStyle(node).overflowY
++    if (
++      (overflowY === 'auto' ||
++        overflowY === 'scroll' ||
++        overflowY === 'overlay') &&
++      node.scrollHeight > node.clientHeight
++    ) {
++      return node
++    }
++    node = node.parentElement
++  }
++  return null
++}
++
++/**
++ * Center the cursor vertically within the editor's scroll container.
++ * Only adjusts the scroll container — never scrolls the outer page.
++ */
++function centerCursorInEditor(view: EditorView, pos: number) {
++  try {
++    const scroller = getScrollableAncestor(view.dom as HTMLElement)
++    if (!scroller) return
++    const coords = view.coordsAtPos(pos)
++    const rect = scroller.getBoundingClientRect()
++    const cursorFromTop = coords.top - rect.top
++    const centerTarget = scroller.clientHeight / 2
++    scroller.scrollTop += cursorFromTop - centerTarget
++  } catch {
++    // ignore
++  }
++}
++
++/**
++ * Resolve the document position at the top (`H`), middle (`M`), or bottom (`L`)
++ * of the visible editor viewport. Uses `posAtCoords`, so it maps a screen point
++ * to a document position identically across platforms and browsers.
++ */
++function screenLinePos(
++  view: EditorView,
++  where: 'H' | 'M' | 'L',
++): number | null {
++  try {
++    const dom = view.dom as HTMLElement
++    const domRect = dom.getBoundingClientRect()
++    const scroller = getScrollableAncestor(dom)
++    const rect = scroller ? scroller.getBoundingClientRect() : domRect
++    const left = domRect.left + Math.min(24, Math.max(1, domRect.width / 2))
++    let top: number
++    if (where === 'H') top = rect.top + 8
++    else if (where === 'L') top = rect.bottom - 8
++    else top = rect.top + rect.height / 2
++    const clampedTop = Math.min(
++      Math.max(top, domRect.top + 1),
++      domRect.bottom - 1,
++    )
++    const coords = view.posAtCoords({ left, top: clampedTop })
++    return coords ? coords.pos : null
++  } catch {
++    return null
++  }
++}
++
++/**
++ * Handle operator + motion/text-object combination.
++ */
++function handleOperatorMotion(
++  state: EditorState,
++  vimState: VimState,
++  from: number,
++  to: number,
++  linewise: boolean = false,
++): Transaction | null {
++  const op = vimState.operator
++  if (!op) return null
++
++  // Ensure from < to
++  const [rangeFrom, rangeTo] = from <= to ? [from, to] : [to, from]
++
++  let tr: Transaction
++
++  switch (op) {
++    case 'd':
++      tr = executeDelete(state, rangeFrom, rangeTo, vimState, linewise)
++      break
++    case 'y':
++      executeYank(state, rangeFrom, rangeTo, vimState, linewise)
++      tr = state.tr // No document change
++      break
++    case 'c':
++      tr = executeChange(state, rangeFrom, rangeTo, vimState, linewise)
++      break
++    default:
++      return null
++  }
++
++  clearPendingState(vimState)
++  tr.scrollIntoView()
++  return tr
++}
++
++/**
++ * Process a motion key and return the new position (or null if not a motion key).
++ */
++function resolveMotionKey(
++  state: EditorState,
++  pos: number,
++  key: string,
++  count: number,
++  ctrlKey: boolean,
++  goalColumn?: number,
++): number | null {
++  if (ctrlKey) {
++    switch (key) {
++      case 'd':
++        return motionHalfPageDown(state, pos)
++      case 'u':
++        return motionHalfPageUp(state, pos)
++      case 'f':
++        return motionFullPageDown(state, pos)
++      case 'b':
++        return motionFullPageUp(state, pos)
++      default:
++        return null
++    }
++  }
++
++  switch (key) {
++    case 'h':
++      return applyMotionNTimes(state, pos, count, motionLeft)
++    case 'l':
++      return applyMotionNTimes(state, pos, count, motionRight)
++    case 'j': {
++      let current = pos
++      for (let i = 0; i < count; i++) {
++        current = motionDown(state, current, goalColumn)
++      }
++      return current
++    }
++    case 'k': {
++      let current = pos
++      for (let i = 0; i < count; i++) {
++        current = motionUp(state, current, goalColumn)
++      }
++      return current
++    }
++    case '0':
++      return motionLineStart(state, pos)
++    case '^':
++      return motionFirstNonBlank(state)
++    case '$':
++      return motionLineEnd(state, pos)
++    case 'G':
++      return motionDocEnd(state)
++    case 'w':
++      return applyMotionNTimes(state, pos, count, motionWordForward)
++    case 'e':
++      return applyMotionNTimes(state, pos, count, motionWordEnd)
++    case 'b':
++      return applyMotionNTimes(state, pos, count, motionWordBackward)
++    case 'W':
++      return applyMotionNTimes(state, pos, count, motionWORDForward)
++    case 'E':
++      return applyMotionNTimes(state, pos, count, motionWORDEnd)
++    case 'B':
++      return applyMotionNTimes(state, pos, count, motionWORDBackward)
++    case '{':
++      return applyMotionNTimes(state, pos, count, motionParagraphBackward)
++    case '}':
++      return applyMotionNTimes(state, pos, count, motionParagraphForward)
++    case '%':
++      return motionMatchingBracket(state, pos)
++    case '|': {
++      const lineS = motionLineStart(state, pos)
++      const lineE = motionLineEnd(state, pos)
++      return Math.min(lineS + (count - 1), lineE)
++    }
++    case '+': {
++      let cur = pos
++      for (let i = 0; i < count; i++) cur = motionDown(state, cur)
++      return motionFirstNonBlankAt(state, cur)
++    }
++    case '-': {
++      let cur = pos
++      for (let i = 0; i < count; i++) cur = motionUp(state, cur)
++      return motionFirstNonBlankAt(state, cur)
++    }
++    case '_': {
++      let cur = pos
++      for (let i = 0; i < count - 1; i++) cur = motionDown(state, cur)
++      return motionFirstNonBlankAt(state, cur)
++    }
++    default:
++      return null
++  }
++}
++
++function reverseFind(motion: 'f' | 'F' | 't' | 'T'): 'f' | 'F' | 't' | 'T' {
++  if (motion === 'f') return 'F'
++  if (motion === 'F') return 'f'
++  if (motion === 't') return 'T'
++  return 't'
++}
++
++/**
++ * Resolve a single find/till repeat (`;`/`,`). For `t`/`T`, skips the current
++ * stop so a repeat makes progress instead of staying put.
++ */
++function findOnce(
++  state: EditorState,
++  pos: number,
++  motion: 'f' | 'F' | 't' | 'T',
++  char: string,
++): number | null {
++  switch (motion) {
++    case 'f':
++      return motionFindCharForward(state, pos, char)
++    case 'F':
++      return motionFindCharBackward(state, pos, char)
++    case 't': {
++      const immediate = motionFindCharForward(state, pos, char)
++      const start = immediate !== null && immediate === pos + 1 ? pos + 1 : pos
++      const found = motionFindCharForward(state, start, char)
++      return found !== null ? found - 1 : null
++    }
++    case 'T': {
++      const immediate = motionFindCharBackward(state, pos, char)
++      const start = immediate !== null && immediate === pos - 1 ? pos - 1 : pos
++      const found = motionFindCharBackward(state, start, char)
++      return found !== null ? found + 1 : null
++    }
++  }
++  return null
++}
++
++function repeatFind(
++  state: EditorState,
++  pos: number,
++  motion: 'f' | 'F' | 't' | 'T',
++  char: string,
++  count: number,
++): number | null {
++  let current = pos
++  for (let i = 0; i < count; i++) {
++    const next = findOnce(state, current, motion, char)
++    if (next === null) return null
++    current = next
++  }
++  return current
++}
++
++function startInsertTracking(vimState: VimState, action: RepeatableAction) {
++  vimState.lastAction = action
++  vimState.isTrackingInsert = true
++  vimState.insertTextBuffer = ''
++}
++
++function replayLastAction(
++  view: EditorView,
++  vimState: VimState,
++  commands: VimEditorCommands,
++) {
++  const action = vimState.lastAction
++  if (!action) return
++
++  const state = view.state
++  const pos = state.selection.$head.pos
++  const count = vimState.count ?? action.count
++
++  switch (action.type) {
++    case 'command': {
++      switch (action.key) {
++        case 'x': {
++          const tr = deleteChar(state, pos, vimState, count)
++          view.dispatch(tr)
++          break
++        }
++        case 'p': {
++          pasteFromClipboard(view, vimState, count, false)
++          break
++        }
++        case 'P': {
++          pasteFromClipboard(view, vimState, count, true)
++          break
++        }
++        case 'r': {
++          if (action.replaceChar) {
++            const tr = replaceChars(state, pos, action.replaceChar, count)
++            view.dispatch(tr)
++          }
++          break
++        }
++        case 'J': {
++          const tr = joinLines(state, pos, count)
++          view.dispatch(tr)
++          break
++        }
++        case 'D': {
++          const endPos = lineEndAt(state, pos)
++          if (pos < endPos) {
++            const tr = executeDelete(state, pos, endPos, vimState, false)
++            view.dispatch(tr)
++          }
++          break
++        }
++        case '>>': {
++          for (let i = 0; i < count; i++) {
++            commands.indent?.()
++          }
++          break
++        }
++        case '<<': {
++          for (let i = 0; i < count; i++) {
++            commands.outdent?.()
++          }
++          break
++        }
++      }
++      break
++    }
++    case 'operator-linewise': {
++      switch (action.operator) {
++        case 'd': {
++          const tr = deleteLines(state, pos, count, vimState)
++          tr.scrollIntoView()
++          view.dispatch(tr)
++          break
++        }
++        case 'c': {
++          const tr = changeLines(state, pos, count, vimState)
++          tr.scrollIntoView()
++          view.dispatch(tr)
++          if (action.insertedText) {
++            const ns = view.state
++            const itr = ns.tr.insertText(
++              action.insertedText,
++              ns.selection.$head.pos,
++            )
++            view.dispatch(itr)
++            vimState.mode = 'normal'
++            const fs = view.state
++            const fp = fs.selection.$head.pos
++            const ls = lineStartAt(fs, fp)
++            view.dispatch(moveCursor(fs, fp > ls ? fp - 1 : fp))
++          }
++          break
++        }
++      }
++      break
++    }
++    case 'operator-motion': {
++      if (!action.operator || !action.motion) break
++
++      let targetPos: number | null = null
++
++      if (action.findMotion && action.findChar) {
++        let current = pos
++        for (let i = 0; i < count; i++) {
++          let result: number | null = null
++          switch (action.findMotion) {
++            case 'f':
++              result = motionFindCharForward(state, current, action.findChar)
++              break
++            case 'F':
++              result = motionFindCharBackward(state, current, action.findChar)
++              break
++            case 't':
++              result = motionTillCharForward(state, current, action.findChar)
++              break
++            case 'T':
++              result = motionTillCharBackward(state, current, action.findChar)
++              break
++          }
++          if (result === null) break
++          current = result
++        }
++        targetPos = current !== pos ? current : null
++      } else if (action.motion === 'gg') {
++        targetPos = motionDocStart(state)
++      } else {
++        targetPos = resolveMotionKey(state, pos, action.motion, count, false)
++      }
++
++      if (targetPos !== null) {
++        let from = pos
++        let to = targetPos
++        if (action.findMotion === 'f' || action.findMotion === 't') {
++          to = targetPos + 1
++        } else if (action.findMotion === 'F' || action.findMotion === 'T') {
++          from = targetPos
++          to = pos
++        } else if (action.motion === 'e' || action.motion === 'E') {
++          to = targetPos + 1
++        }
++
++        vimState.operator = action.operator!
++        const tr = handleOperatorMotion(state, vimState, from, to, false)
++        if (tr) {
++          tr.scrollIntoView()
++          view.dispatch(tr)
++        }
++
++        if (action.operator === 'c' && action.insertedText) {
++          const ns = view.state
++          const itr = ns.tr.insertText(
++            action.insertedText,
++            ns.selection.$head.pos,
++          )
++          view.dispatch(itr)
++          vimState.mode = 'normal'
++          const fs = view.state
++          const fp = fs.selection.$head.pos
++          const ls = lineStartAt(fs, fp)
++          view.dispatch(moveCursor(fs, fp > ls ? fp - 1 : fp))
++        }
++      }
++      break
++    }
++    case 'operator-textobject': {
++      if (!action.operator || !action.textObject) break
++
++      const result = resolveTextObject(
++        state,
++        pos,
++        action.textObject.type,
++        action.textObject.object,
++      )
++      if (result) {
++        vimState.operator = action.operator!
++        const tr = handleOperatorMotion(
++          state,
++          vimState,
++          result.from,
++          result.to,
++          false,
++        )
++        if (tr) {
++          tr.scrollIntoView()
++          view.dispatch(tr)
++        }
++
++        if (action.operator === 'c' && action.insertedText) {
++          const ns = view.state
++          const itr = ns.tr.insertText(
++            action.insertedText,
++            ns.selection.$head.pos,
++          )
++          view.dispatch(itr)
++          vimState.mode = 'normal'
++          const fs = view.state
++          const fp = fs.selection.$head.pos
++          const ls = lineStartAt(fs, fp)
++          view.dispatch(moveCursor(fs, fp > ls ? fp - 1 : fp))
++        }
++      }
++      break
++    }
++    case 'insert-command': {
++      switch (action.key) {
++        case 'o': {
++          const tr = openLineBelow(state, pos, vimState)
++          view.dispatch(tr)
++          break
++        }
++        case 'O': {
++          const tr = openLineAbove(state, pos, vimState)
++          view.dispatch(tr)
++          break
++        }
++        case 'i': {
++          vimState.mode = 'insert'
++          view.dispatch(state.tr)
++          break
++        }
++        case 'a': {
++          vimState.mode = 'insert'
++          const newPos = Math.min(pos + 1, lineEndAt(state, pos))
++          view.dispatch(moveCursor(state, newPos))
++          break
++        }
++        case 'A': {
++          vimState.mode = 'insert'
++          const endPos = lineEndAt(state, pos)
++          view.dispatch(moveCursor(state, endPos))
++          break
++        }
++        case 'I': {
++          vimState.mode = 'insert'
++          const fnbPos = firstNonBlank(state)
++          view.dispatch(moveCursor(state, fnbPos))
++          break
++        }
++        case 'C': {
++          const endPos = lineEndAt(state, pos)
++          if (pos < endPos) {
++            const tr = executeChange(state, pos, endPos, vimState, false)
++            view.dispatch(tr)
++          } else {
++            vimState.mode = 'insert'
++          }
++          break
++        }
++      }
++      // Insert the recorded text and return to normal mode
++      if (action.insertedText) {
++        const ns = view.state
++        const itr = ns.tr.insertText(
++          action.insertedText,
++          ns.selection.$head.pos,
++        )
++        view.dispatch(itr)
++        vimState.mode = 'normal'
++        const fs = view.state
++        const fp = fs.selection.$head.pos
++        const ls = lineStartAt(fs, fp)
++        view.dispatch(moveCursor(fs, fp > ls ? fp - 1 : fp))
++      }
++      break
++    }
++  }
++}
++
++/**
++ * Main key handler for the vim plugin.
++ */
++export function handleKeyDown(
++  view: EditorView,
++  event: KeyboardEvent,
++  vimState: VimState,
++  commands: VimEditorCommands,
++): boolean {
++  setClipboardSerializerFromView(view)
++  const state = view.state
++  // Clear status message from previous action
++  vimState.statusMessage = ''
++  // In visual modes, use the tracked visual head (not $head.pos which is the exclusive selection end)
++  const pos =
++    (vimState.mode === 'visual' || vimState.mode === 'visual-line') &&
++    vimState.visualHead !== null
++      ? vimState.visualHead
++      : state.selection.$head.pos
++  const key = event.key
++  // const ctrlKey = event.ctrlKey || event.metaKey
++  const ctrlKey = event.ctrlKey
++
++  // ── SEARCH ACTIVE (typing search query) ──
++  if (vimState.searchActive) {
++    if (key === 'Escape' || (ctrlKey && key === 'c')) {
++      vimState.searchActive = false
++      vimState.searchQuery = ''
++      view.dispatch(state.tr) // trigger decoration update
++      return true
++    }
++    if (key === 'Enter') {
++      vimState.searchActive = false
++      vimState.searchTerm = vimState.searchQuery
++      vimState.searchQuery = ''
++      vimState.searchWholeWord = false
++      vimState.searchHighlightsVisible = true
++      // Find and go to first match
++      const matches = findAllMatches(state, vimState.searchTerm, false)
++      if (matches.length > 0) {
++        let idx = matches.findIndex((m) => m > pos)
++        if (idx === -1) idx = 0 // wrap around
++        vimState.statusMessage = `${idx + 1}/${matches.length}`
++        view.dispatch(moveCursor(state, matches[idx]))
++        centerCursorInEditor(view, matches[idx])
++      } else {
++        vimState.statusMessage = 'pattern not found'
++        view.dispatch(state.tr)
++      }
++      return true
++    }
++    if (key === 'Backspace') {
++      vimState.searchQuery = vimState.searchQuery.slice(0, -1)
++      view.dispatch(state.tr) // trigger decoration update
++      return true
++    }
++    if (key.length === 1 && !ctrlKey) {
++      vimState.searchQuery += key
++      view.dispatch(state.tr) // trigger decoration update
++      return true
++    }
++    return true // consume all keys in search mode
++  }
++
++  // ── REPLACE MODE (R) ──
++  if (vimState.mode === 'replace') {
++    if (key === 'Escape' || (ctrlKey && key === 'c')) {
++      vimState.mode = 'normal'
++      clearPendingState(vimState)
++      view.dispatch(state.tr)
++      return true
++    }
++
++    const replaceChar = getReplaceInputChar(event)
++    if (replaceChar !== null) {
++      const lineE = lineEndAt(state, pos)
++      const tr =
++        pos < lineE
++          ? state.tr.insertText(replaceChar, pos, pos + 1)
++          : state.tr.insertText(replaceChar, pos)
++      const nextPos = Math.min(pos + replaceChar.length, tr.doc.content.size)
++      try {
++        tr.setSelection(TextSelection.create(tr.doc, nextPos))
++      } catch {
++        // leave as-is
++      }
++      view.dispatch(tr)
++      return true
++    }
++
++    return false
++  }
++
++  // ── INSERT MODE ──
++  if (vimState.mode === 'insert') {
++    if (key === 'Escape' || (ctrlKey && key === 'c')) {
++      vimState.mode = 'normal'
++      clearPendingState(vimState)
++      // Finalize insert text tracking for dot repeat
++      if (vimState.isTrackingInsert && vimState.lastAction) {
++        vimState.lastAction.insertedText = vimState.insertTextBuffer
++        vimState.isTrackingInsert = false
++        vimState.insertTextBuffer = ''
++      }
++      // Move cursor one left (vim behavior) but don't cross line boundary
++      const lineS = lineStartAt(state, pos)
++      const newPos = pos > lineS ? pos - 1 : pos
++      view.dispatch(moveCursor(state, newPos))
++      return true
++    }
++    // Track backspace for dot repeat
++    if (key === 'Backspace' && vimState.isTrackingInsert) {
++      vimState.insertTextBuffer = vimState.insertTextBuffer.slice(0, -1)
++    }
++    return false // Let all other keys pass through in insert mode
++  }
++
++  // ── ESC / CTRL-C (normal/visual) ──
++  if (key === 'Escape' || (ctrlKey && key === 'c')) {
++    if (vimState.mode === 'visual' || vimState.mode === 'visual-line') {
++      const restorePos = pos
++      vimState.mode = 'normal'
++      vimState.visualAnchor = null
++      vimState.visualHead = null
++      clearPendingState(vimState)
++      vimState.searchHighlightsVisible = false
++      // Collapse selection to the visual head position
++      view.dispatch(moveCursor(state, restorePos))
++      return true
++    }
++    clearPendingState(vimState)
++    // Clear search highlights (searchTerm preserved for n/N)
++    vimState.searchHighlightsVisible = false
++    view.dispatch(state.tr) // trigger decoration update
++    return true
++  }
++
++  // ── SINGLE REPLACE PENDING (r + char) ──
++  if (vimState.replacePendingCount !== null) {
++    if (
++      key === 'Shift' ||
++      key === 'Control' ||
++      key === 'Alt' ||
++      key === 'Meta'
++    ) {
++      return true
++    }
++
++    const replaceCount = vimState.replacePendingCount
++    vimState.replacePendingCount = null
++
++    const replaceChar = getReplaceInputChar(event)
++    if (replaceChar === null) {
++      clearPendingState(vimState)
++      return true
++    }
++
++    const tr = replaceChars(state, pos, replaceChar, replaceCount)
++    view.dispatch(tr)
++    vimState.lastAction = {
++      type: 'command',
++      key: 'r',
++      count: replaceCount,
++      replaceChar,
++    }
++    clearPendingState(vimState)
++    return true
++  }
++
++  // ── TEXT OBJECT RESOLUTION (when operator + i/a is pending) ──
++  if ((vimState as any)._textObjectType) {
++    // Ignore modifier-only keys — wait for the actual character
++    if (
++      key === 'Shift' ||
++      key === 'Control' ||
++      key === 'Alt' ||
++      key === 'Meta'
++    ) {
++      return true
++    }
++
++    const objectType = (vimState as any)._textObjectType as 'i' | 'a'
++    delete (vimState as any)._textObjectType
++    vimState.findPending = false
++
++    if (key.length !== 1) {
++      clearPendingState(vimState)
++      return true
++    }
++
++    const result = resolveTextObject(state, pos, objectType, key)
++    if (result) {
++      if (vimState.operator) {
++        const savedOp = vimState.operator
++        const savedCount = getEffectiveCount(vimState)
++        const tr = handleOperatorMotion(
++          state,
++          vimState,
++          result.from,
++          result.to,
++          false,
++        )
++        if (tr) view.dispatch(tr)
++        // Record lastAction for dot repeat
++        if (savedOp !== 'y') {
++          const action: RepeatableAction = {
++            type: 'operator-textobject',
++            key: `${savedOp}${objectType}${key}`,
++            count: savedCount,
++            operator: savedOp,
++            textObject: { type: objectType, object: key },
++          }
++          if (savedOp === 'c') {
++            startInsertTracking(vimState, action)
++          } else {
++            vimState.lastAction = action
++          }
++        }
++        clearPendingState(vimState)
++      } else if (
++        vimState.mode === 'visual' ||
++        vimState.mode === 'visual-line'
++      ) {
++        vimState.visualAnchor = result.from
++        vimState.visualHead =
++          result.to > result.from ? result.to - 1 : result.from
++        const tr = state.tr
++        try {
++          tr.setSelection(TextSelection.create(tr.doc, result.from, result.to))
++        } catch {
++          // leave as-is
++        }
++        view.dispatch(tr)
++      }
++    } else {
++      clearPendingState(vimState)
++    }
++    return true
++  }
++
++  // ── FIND PENDING (waiting for char after f/F/t/T) ──
++  if (vimState.findPending) {
++    // Ignore modifier-only keys — wait for the actual character
++    if (
++      key === 'Shift' ||
++      key === 'Control' ||
++      key === 'Alt' ||
++      key === 'Meta'
++    ) {
++      return true
++    }
++
++    if (key.length !== 1) {
++      clearPendingState(vimState)
++      return true
++    }
++
++    if (vimState.findMotion) {
++      vimState.lastFindMotion = vimState.findMotion
++      vimState.lastFindChar = key
++    }
++
++    const count = getEffectiveCount(vimState)
++    let targetPos: number | null = null
++
++    for (let i = 0; i < count; i++) {
++      const searchFrom = targetPos ?? pos
++      let result: number | null = null
++      switch (vimState.findMotion) {
++        case 'f':
++          result = motionFindCharForward(state, searchFrom, key)
++          break
++        case 'F':
++          result = motionFindCharBackward(state, searchFrom, key)
++          break
++        case 't':
++          result = motionTillCharForward(state, searchFrom, key)
++          break
++        case 'T':
++          result = motionTillCharBackward(state, searchFrom, key)
++          break
++      }
++      if (result === null) break
++      targetPos = result
++    }
++
++    if (targetPos !== null) {
++      if (vimState.operator) {
++        const savedOp = vimState.operator
++        const savedFindMotion = vimState.findMotion
++        // For forward motions (f/t): range is [pos, targetPos+1)
++        // For backward motions (F/T): range is [targetPos, pos)
++        let rangeFrom: number, rangeTo: number
++        if (vimState.findMotion === 'f' || vimState.findMotion === 't') {
++          rangeFrom = pos
++          rangeTo = targetPos + 1 // inclusive of the target char for f, pos after t-stop for t
++        } else {
++          rangeFrom = targetPos
++          rangeTo = pos
++        }
++
++        const tr = handleOperatorMotion(
++          state,
++          vimState,
++          rangeFrom,
++          rangeTo,
++          false,
++        )
++        if (tr) view.dispatch(tr)
++        // Record lastAction for dot repeat
++        if (savedOp !== 'y') {
++          const action: RepeatableAction = {
++            type: 'operator-motion',
++            key: `${savedOp}${savedFindMotion}${key}`,
++            count,
++            operator: savedOp,
++            motion: savedFindMotion || '',
++            findMotion: savedFindMotion || undefined,
++            findChar: key,
++          }
++          if (savedOp === 'c') {
++            startInsertTracking(vimState, action)
++          } else {
++            vimState.lastAction = action
++          }
++        }
++      } else if (
++        vimState.mode === 'visual' ||
++        vimState.mode === 'visual-line'
++      ) {
++        const tr = state.tr
++        updateVisualSelection(state, tr, vimState, targetPos)
++        vimState.visualHead = targetPos
++        view.dispatch(tr)
++      } else {
++        view.dispatch(moveCursor(state, targetPos))
++      }
++    }
++
++    vimState.findPending = false
++    vimState.findMotion = null
++    vimState.count = null
++    if (!vimState.operator) {
++      // operator was already cleared by handleOperatorMotion
++    }
++    return true
++  }
++
++  // ── DIGIT ACCUMULATION ── (skip when waiting for a mark character)
++  if (!vimState.markPending && !vimState.gotoMarkPending) {
++    if (key >= '1' && key <= '9') {
++      vimState.count = (vimState.count ?? 0) * 10 + parseInt(key)
++      return true
++    }
++    if (key === '0' && vimState.count !== null) {
++      vimState.count = vimState.count * 10
++      return true
++    }
++  }
++
++  // ── G-PREFIX PENDING (gg, ge, g_) ──
++  if (vimState.ggPending) {
++    vimState.ggPending = false
++    const gCount = getEffectiveCount(vimState)
++    let targetPos: number | null = null
++    let inclusive = false
++
++    if (key === 'g') {
++      targetPos = motionDocStart(state)
++    } else if (key === 'e') {
++      let cur = pos
++      for (let i = 0; i < gCount; i++) cur = motionWordEndBackward(state, cur)
++      targetPos = cur
++      inclusive = true
++    } else if (key === '_') {
++      let cur = pos
++      for (let i = 0; i < gCount - 1; i++) cur = motionDown(state, cur)
++      targetPos = motionLastNonBlankAt(state, cur)
++      inclusive = true
++    }
++
++    if (targetPos === null) {
++      clearPendingState(vimState)
++      return true
++    }
++
++    if (vimState.operator) {
++      const to = inclusive && targetPos >= pos ? targetPos + 1 : targetPos
++      const tr = handleOperatorMotion(state, vimState, pos, to, false)
++      if (tr) view.dispatch(tr)
++    } else if (vimState.mode === 'visual' || vimState.mode === 'visual-line') {
++      const tr = state.tr
++      updateVisualSelection(state, tr, vimState, targetPos)
++      vimState.visualHead = targetPos
++      view.dispatch(tr)
++    } else {
++      view.dispatch(moveCursor(state, targetPos))
++    }
++    clearPendingState(vimState)
++    return true
++  }
++
++  // ── ZZ PENDING ──
++  if (vimState.zzPending) {
++    if (key === 'z') {
++      vimState.zzPending = false
++      centerCursorInEditor(view, pos)
++      clearPendingState(vimState)
++      return true
++    }
++    vimState.zzPending = false
++    clearPendingState(vimState)
++    return true
++  }
++
++  // ── SHIFT RIGHT PENDING (>>) ──
++  if (vimState.shiftRightPending) {
++    if (key === '>') {
++      vimState.shiftRightPending = false
++      const indentCount = getEffectiveCount(vimState)
++      for (let i = 0; i < indentCount; i++) {
++        commands.indent?.()
++      }
++      vimState.lastAction = { type: 'command', key: '>>', count: indentCount }
++      clearPendingState(vimState)
++      return true
++    }
++    vimState.shiftRightPending = false
++    clearPendingState(vimState)
++    return true
++  }
++
++  // ── SHIFT LEFT PENDING (<<) ──
++  if (vimState.shiftLeftPending) {
++    if (key === '<') {
++      vimState.shiftLeftPending = false
++      const outdentCount = getEffectiveCount(vimState)
++      for (let i = 0; i < outdentCount; i++) {
++        commands.outdent?.()
++      }
++      vimState.lastAction = { type: 'command', key: '<<', count: outdentCount }
++      clearPendingState(vimState)
++      return true
++    }
++    vimState.shiftLeftPending = false
++    clearPendingState(vimState)
++    return true
++  }
++
++  // ── MARK PENDING (m + char) ──
++  if (vimState.markPending) {
++    // Ignore modifier-only keys
++    if (
++      key === 'Shift' ||
++      key === 'Control' ||
++      key === 'Alt' ||
++      key === 'Meta'
++    ) {
++      return true
++    }
++    if (key.length === 1 && /[a-zA-Z0-9]/.test(key)) {
++      vimState.marks[key] = pos
++      vimState.statusMessage = `mark ${key} set`
++    }
++    vimState.markPending = false
++    clearPendingState(vimState)
++    view.dispatch(state.tr) // trigger status update
++    return true
++  }
++
++  // ── GOTO MARK PENDING (' + char) ──
++  if (vimState.gotoMarkPending) {
++    // Ignore modifier-only keys
++    if (
++      key === 'Shift' ||
++      key === 'Control' ||
++      key === 'Alt' ||
++      key === 'Meta'
++    ) {
++      return true
++    }
++    if (key.length === 1 && /[a-zA-Z0-9]/.test(key)) {
++      const markPos = vimState.marks[key]
++      if (markPos !== undefined) {
++        const clampedPos = Math.min(markPos, state.doc.content.size)
++        vimState.statusMessage = `mark ${key}`
++        if (vimState.operator) {
++          const tr = handleOperatorMotion(
++            state,
++            vimState,
++            pos,
++            clampedPos,
++            false,
++          )
++          if (tr) view.dispatch(tr)
++        } else {
++          view.dispatch(moveCursor(state, clampedPos))
++          centerCursorInEditor(view, clampedPos)
++        }
++      } else {
++        vimState.statusMessage = `mark ${key} not set`
++        view.dispatch(state.tr) // trigger status update
++      }
++    }
++    vimState.gotoMarkPending = false
++    clearPendingState(vimState)
++    return true
++  }
++
++  // ── OPERATOR PENDING or VISUAL: i/a starts text object ──
++  if (
++    (vimState.operator ||
++      vimState.mode === 'visual' ||
++      vimState.mode === 'visual-line') &&
++    (key === 'i' || key === 'a')
++  ) {
++    ;(vimState as any)._textObjectType = key as 'i' | 'a'
++    return true
++  }
++
++  // ── NORMAL + VISUAL MODE DISPATCH ──
++  const count = getEffectiveCount(vimState)
++
++  // ── CTRL key combinations ──
++  if (ctrlKey) {
++    switch (key) {
++      case 'r': {
++        // Redo
++        for (let i = 0; i < count; i++) {
++          commands.redo()
++        }
++        clearPendingState(vimState)
++        return true
++      }
++      case 'd':
++      case 'u':
++      case 'f':
++      case 'b': {
++        const targetPos = resolveMotionKey(state, pos, key, count, true)
++        if (targetPos !== null) {
++          if (vimState.mode === 'visual' || vimState.mode === 'visual-line') {
++            const tr = state.tr
++            updateVisualSelection(state, tr, vimState, targetPos)
++            vimState.visualHead = targetPos
++            view.dispatch(tr)
++          } else {
++            view.dispatch(moveCursor(state, targetPos))
++          }
++        }
++        clearPendingState(vimState)
++        return true
++      }
++      case 'c': {
++        // Ctrl-C acts as escape
++        return false // Already handled above
++      }
++    }
++    return false
++  }
++
++  // ── VISUAL MODE operations ──
++  if (vimState.mode === 'visual' || vimState.mode === 'visual-line') {
++    switch (key) {
++      case 'v': {
++        if (vimState.mode === 'visual') {
++          // Toggle off visual mode
++          vimState.mode = 'normal'
++          vimState.visualAnchor = null
++          vimState.visualHead = null
++          view.dispatch(moveCursor(state, pos))
++        } else {
++          // Switch from visual-line to characterwise visual
++          vimState.mode = 'visual'
++          const tr = state.tr
++          updateVisualSelection(state, tr, vimState, pos)
++          view.dispatch(tr)
++        }
++        clearPendingState(vimState)
++        return true
++      }
++      case 'V': {
++        if (vimState.mode === 'visual-line') {
++          // Toggle off visual-line mode
++          vimState.mode = 'normal'
++          vimState.visualAnchor = null
++          vimState.visualHead = null
++          view.dispatch(moveCursor(state, pos))
++        } else {
++          // Switch to visual-line from characterwise
++          vimState.mode = 'visual-line'
++          const tr = state.tr
++          updateVisualSelection(state, tr, vimState, pos)
++          view.dispatch(tr)
++        }
++        clearPendingState(vimState)
++        return true
++      }
++      case 'y': {
++        const range = getVisualRange(state, vimState)
++        if (range) {
++          executeYank(state, range.from, range.to, vimState, range.linewise)
++        }
++        vimState.mode = 'normal'
++        vimState.visualAnchor = null
++        vimState.visualHead = null
++        // Position cursor at start of yanked range, using Selection.findFrom for robustness
++        let cursorPos = range ? range.from : pos
++        if (range) {
++          try {
++            const $from = state.doc.resolve(range.from)
++            const sel = Selection.findFrom($from, 1, true)
++            if (sel) cursorPos = sel.$from.pos
++          } catch {
++            /* keep cursorPos */
++          }
++        }
++        view.dispatch(moveCursor(state, cursorPos))
++        clearPendingState(vimState)
++        return true
++      }
++      case 'd':
++      case 'x': {
++        const range = getVisualRange(state, vimState)
++        if (range) {
++          const tr = executeDelete(
++            state,
++            range.from,
++            range.to,
++            vimState,
++            range.linewise,
++          )
++          vimState.mode = 'normal'
++          vimState.visualAnchor = null
++          vimState.visualHead = null
++          clearPendingState(vimState)
++          tr.scrollIntoView()
++          view.dispatch(tr)
++        }
++        return true
++      }
++      case 'c': {
++        const range = getVisualRange(state, vimState)
++        if (range) {
++          const tr = executeChange(
++            state,
++            range.from,
++            range.to,
++            vimState,
++            range.linewise,
++          )
++          vimState.visualAnchor = null
++          vimState.visualHead = null
++          clearPendingState(vimState)
++          tr.scrollIntoView()
++          view.dispatch(tr)
++        }
++        return true
++      }
++      default: {
++        // Try as motion — prepare goalColumn for j/k
++        if (key === 'j' || key === 'k') {
++          if (vimState.goalColumn === null) {
++            try {
++              const $pos = state.doc.resolve(pos)
++              vimState.goalColumn = pos - $pos.start($pos.depth)
++            } catch {
++              vimState.goalColumn = 0
++            }
++          }
++        }
++        const savedGoal =
++          key === 'j' || key === 'k' ? vimState.goalColumn : null
++        const targetPos = resolveMotionKey(
++          state,
++          pos,
++          key,
++          count,
++          false,
++          vimState.goalColumn ?? undefined,
++        )
++        if (targetPos !== null) {
++          const tr = state.tr
++          updateVisualSelection(state, tr, vimState, targetPos)
++          vimState.visualHead = targetPos
++          view.dispatch(tr)
++          clearPendingState(vimState)
++          vimState.goalColumn = savedGoal
++          return true
++        }
++
++        // gg motion
++        if (key === 'g') {
++          vimState.ggPending = true
++          return true
++        }
++
++        // f/F/t/T
++        if (key === 'f' || key === 'F' || key === 't' || key === 'T') {
++          vimState.findPending = true
++          vimState.findMotion = key
++          return true
++        }
++
++        // ; , repeat last find
++        if (key === ';' || key === ',') {
++          if (vimState.lastFindMotion && vimState.lastFindChar) {
++            const motion =
++              key === ';'
++                ? vimState.lastFindMotion
++                : reverseFind(vimState.lastFindMotion)
++            const repeatPos = repeatFind(
++              state,
++              pos,
++              motion,
++              vimState.lastFindChar,
++              count,
++            )
++            if (repeatPos !== null) {
++              const tr = state.tr
++              updateVisualSelection(state, tr, vimState, repeatPos)
++              vimState.visualHead = repeatPos
++              view.dispatch(tr)
++            }
++          }
++          return true
++        }
++
++        // H/M/L screen motions
++        if (key === 'H' || key === 'M' || key === 'L') {
++          const screenPos = screenLinePos(view, key)
++          if (screenPos !== null) {
++            const tr = state.tr
++            updateVisualSelection(state, tr, vimState, screenPos)
++            vimState.visualHead = screenPos
++            view.dispatch(tr)
++          }
++          return true
++        }
++      }
++    }
++    return true // Consume all keys in visual mode
++  }
++
++  // ── NORMAL MODE DISPATCH ──
++
++  // Operator pending mode: doubled operator = linewise
++  if (vimState.operator) {
++    if (key === vimState.operator) {
++      // dd, yy, cc — linewise operation
++      switch (vimState.operator) {
++        case 'd': {
++          const tr = deleteLines(state, pos, count, vimState)
++          vimState.lastAction = {
++            type: 'operator-linewise',
++            key: 'dd',
++            count,
++            operator: 'd',
++          }
++          clearPendingState(vimState)
++          tr.scrollIntoView()
++          view.dispatch(tr)
++          return true
++        }
++        case 'y': {
++          yankLines(state, pos, count, vimState)
++          clearPendingState(vimState)
++          return true
++        }
++        case 'c': {
++          const tr = changeLines(state, pos, count, vimState)
++          clearPendingState(vimState)
++          tr.scrollIntoView()
++          view.dispatch(tr)
++          startInsertTracking(vimState, {
++            type: 'operator-linewise',
++            key: 'cc',
++            count,
++            operator: 'c',
++          })
++          return true
++        }
++      }
++    }
++
++    // Operator + motion — prepare goalColumn for j/k
++    const savedOp = vimState.operator
++    if (key === 'j' || key === 'k') {
++      if (vimState.goalColumn === null) {
++        try {
++          const $pos = state.doc.resolve(pos)
++          vimState.goalColumn = pos - $pos.start($pos.depth)
++        } catch {
++          vimState.goalColumn = 0
++        }
++      }
++    }
++    const targetPos = resolveMotionKey(
++      state,
++      pos,
++      key,
++      count,
++      false,
++      vimState.goalColumn ?? undefined,
++    )
++    if (targetPos !== null) {
++      let from = pos
++      let to = targetPos
++
++      // For $ motion with operator, include the end position
++      if (key === '$') {
++        to = targetPos
++      }
++
++      // For w motion with operator, the range is from cursor to target
++      if (key === 'w') {
++        to = targetPos
++      }
++
++      // e/E are inclusive of the word's last character
++      if (key === 'e' || key === 'E') {
++        to = targetPos + 1
++      }
++
++      // % is inclusive of the matched bracket, in either direction
++      if (key === '%') {
++        if (targetPos >= pos) {
++          to = targetPos + 1
++        } else {
++          from = pos + 1
++          to = targetPos
++        }
++      }
++
++      const tr = handleOperatorMotion(state, vimState, from, to, false)
++      if (tr) view.dispatch(tr)
++      // Record lastAction for dot repeat
++      if (savedOp && savedOp !== 'y') {
++        const action: RepeatableAction = {
++          type: 'operator-motion',
++          key: `${savedOp}${key}`,
++          count,
++          operator: savedOp,
++          motion: key,
++        }
++        if (savedOp === 'c') {
++          startInsertTracking(vimState, action)
++        } else {
++          vimState.lastAction = action
++        }
++      }
++      return true
++    }
++
++    // Operator + gg
++    if (key === 'g') {
++      vimState.ggPending = true
++      return true
++    }
++
++    // Operator + f/F/t/T
++    if (key === 'f' || key === 'F' || key === 't' || key === 'T') {
++      vimState.findPending = true
++      vimState.findMotion = key
++      return true
++    }
++
++    // Operator + text object (i/a already handled above)
++    return true
++  }
++
++  // ── Normal mode key dispatch ──
++  switch (key) {
++    // Mode switching
++    case 'i': {
++      vimState.mode = 'insert'
++      clearPendingState(vimState)
++      view.dispatch(state.tr) // Trigger view update for mode change
++      startInsertTracking(vimState, {
++        type: 'insert-command',
++        key: 'i',
++        count: 1,
++      })
++      return true
++    }
++    case 'I': {
++      vimState.mode = 'insert'
++      const fnbPos = firstNonBlank(state)
++      view.dispatch(moveCursor(state, fnbPos))
++      clearPendingState(vimState)
++      startInsertTracking(vimState, {
++        type: 'insert-command',
++        key: 'I',
++        count: 1,
++      })
++      return true
++    }
++    case 'a': {
++      vimState.mode = 'insert'
++      // Move cursor one right (after current char)
++      const newPos = Math.min(pos + 1, lineEndAt(state, pos))
++      view.dispatch(moveCursor(state, newPos))
++      clearPendingState(vimState)
++      startInsertTracking(vimState, {
++        type: 'insert-command',
++        key: 'a',
++        count: 1,
++      })
++      return true
++    }
++    case 'A': {
++      vimState.mode = 'insert'
++      const endPos = lineEndAt(state, pos)
++      view.dispatch(moveCursor(state, endPos))
++      clearPendingState(vimState)
++      startInsertTracking(vimState, {
++        type: 'insert-command',
++        key: 'A',
++        count: 1,
++      })
++      return true
++    }
++    case 'v': {
++      vimState.mode = 'visual'
++      vimState.visualAnchor = pos
++      vimState.visualHead = pos
++      clearPendingState(vimState)
++      // Set initial selection (single character)
++      const tr = state.tr
++      try {
++        tr.setSelection(
++          TextSelection.create(
++            tr.doc,
++            pos,
++            Math.min(pos + 1, state.doc.content.size),
++          ),
++        )
++      } catch {
++        // leave as-is
++      }
++      view.dispatch(tr)
++      return true
++    }
++    case 'V': {
++      vimState.mode = 'visual-line'
++      vimState.visualAnchor = pos
++      vimState.visualHead = pos
++      clearPendingState(vimState)
++      const tr = state.tr
++      updateVisualSelection(state, tr, vimState, pos)
++      view.dispatch(tr)
++      return true
++    }
++
++    // Operators
++    case 'd': {
++      vimState.operator = 'd'
++      return true
++    }
++    case 'y': {
++      vimState.operator = 'y'
++      return true
++    }
++    case 'c': {
++      vimState.operator = 'c'
++      return true
++    }
++
++    // Linewise shortcuts
++    case 'D': {
++      // Delete to end of line
++      const endPos = lineEndAt(state, pos)
++      if (pos < endPos) {
++        const tr = executeDelete(state, pos, endPos, vimState, false)
++        view.dispatch(tr)
++      }
++      vimState.lastAction = { type: 'command', key: 'D', count: 1 }
++      clearPendingState(vimState)
++      return true
++    }
++    case 'Y': {
++      // Yank to end of line
++      const endPos = lineEndAt(state, pos)
++      executeYank(state, pos, endPos, vimState, false)
++      clearPendingState(vimState)
++      return true
++    }
++    case 'C': {
++      // Change to end of line
++      const endPos = lineEndAt(state, pos)
++      if (pos < endPos) {
++        const tr = executeChange(state, pos, endPos, vimState, false)
++        view.dispatch(tr)
++      } else {
++        vimState.mode = 'insert'
++      }
++      clearPendingState(vimState)
++      startInsertTracking(vimState, {
++        type: 'insert-command',
++        key: 'C',
++        count: 1,
++      })
++      return true
++    }
++
++    // Editing commands
++    case 'x': {
++      const tr = deleteChar(state, pos, vimState, count)
++      view.dispatch(tr)
++      vimState.lastAction = { type: 'command', key: 'x', count }
++      clearPendingState(vimState)
++      return true
++    }
++    case 'p': {
++      pasteFromClipboard(view, vimState, count, false)
++      vimState.lastAction = { type: 'command', key: 'p', count }
++      clearPendingState(vimState)
++      return true
++    }
++    case 'P': {
++      pasteFromClipboard(view, vimState, count, true)
++      vimState.lastAction = { type: 'command', key: 'P', count }
++      clearPendingState(vimState)
++      return true
++    }
++    case 'r': {
++      const replaceCount = count
++      clearPendingState(vimState)
++      vimState.replacePendingCount = replaceCount
++      return true
++    }
++    case 'R': {
++      vimState.mode = 'replace'
++      clearPendingState(vimState)
++      view.dispatch(state.tr)
++      return true
++    }
++    case 'o': {
++      const tr = openLineBelow(state, pos, vimState)
++      view.dispatch(tr)
++      clearPendingState(vimState)
++      startInsertTracking(vimState, {
++        type: 'insert-command',
++        key: 'o',
++        count: 1,
++      })
++      return true
++    }
++    case 'O': {
++      const tr = openLineAbove(state, pos, vimState)
++      view.dispatch(tr)
++      clearPendingState(vimState)
++      startInsertTracking(vimState, {
++        type: 'insert-command',
++        key: 'O',
++        count: 1,
++      })
++      return true
++    }
++    case 'J': {
++      const tr = joinLines(state, pos, count)
++      view.dispatch(tr)
++      vimState.lastAction = { type: 'command', key: 'J', count }
++      clearPendingState(vimState)
++      return true
++    }
++
++    // Undo
++    case 'u': {
++      for (let i = 0; i < count; i++) {
++        commands.undo()
++      }
++      clearPendingState(vimState)
++      return true
++    }
++
++    // Motions
++    case 'j':
++    case 'k': {
++      if (vimState.goalColumn === null) {
++        try {
++          const $pos = state.doc.resolve(pos)
++          vimState.goalColumn = pos - $pos.start($pos.depth)
++        } catch {
++          vimState.goalColumn = 0
++        }
++      }
++      const savedGoal = vimState.goalColumn
++      const targetPos = resolveMotionKey(
++        state,
++        pos,
++        key,
++        count,
++        false,
++        savedGoal,
++      )
++      if (targetPos !== null) {
++        view.dispatch(moveCursor(state, targetPos))
++      }
++      clearPendingState(vimState)
++      vimState.goalColumn = savedGoal
++      return true
++    }
++    case 'h':
++    case 'l':
++    case '^':
++    case '$':
++    case 'w':
++    case 'e':
++    case 'b':
++    case 'W':
++    case 'E':
++    case 'B':
++    case '{':
++    case '}':
++    case '%':
++    case '|':
++    case '+':
++    case '-':
++    case '_': {
++      const targetPos = resolveMotionKey(state, pos, key, count, false)
++      if (targetPos !== null) {
++        view.dispatch(moveCursor(state, targetPos))
++      }
++      clearPendingState(vimState)
++      return true
++    }
++    case '0': {
++      // 0 is motion to line start (only when not part of a count)
++      const targetPos = motionLineStart(state, pos)
++      view.dispatch(moveCursor(state, targetPos))
++      clearPendingState(vimState)
++      return true
++    }
++    case 'G': {
++      const targetPos = motionDocEnd(state)
++      view.dispatch(moveCursor(state, targetPos))
++      clearPendingState(vimState)
++      return true
++    }
++    case 'g': {
++      vimState.ggPending = true
++      return true
++    }
++
++    // Find/Till
++    case 'f':
++    case 'F':
++    case 't':
++    case 'T': {
++      vimState.findPending = true
++      vimState.findMotion = key
++      return true
++    }
++
++    // Repeat last find (; same direction, , reversed)
++    case ';':
++    case ',': {
++      if (vimState.lastFindMotion && vimState.lastFindChar) {
++        const motion =
++          key === ';'
++            ? vimState.lastFindMotion
++            : reverseFind(vimState.lastFindMotion)
++        const targetPos = repeatFind(
++          state,
++          pos,
++          motion,
++          vimState.lastFindChar,
++          count,
++        )
++        if (targetPos !== null) view.dispatch(moveCursor(state, targetPos))
++      }
++      clearPendingState(vimState)
++      return true
++    }
++
++    // Screen motions (top/middle/bottom of viewport)
++    case 'H':
++    case 'M':
++    case 'L': {
++      const targetPos = screenLinePos(view, key)
++      if (targetPos !== null) view.dispatch(moveCursor(state, targetPos))
++      clearPendingState(vimState)
++      return true
++    }
++
++    // Center cursor
++    case 'z': {
++      vimState.zzPending = true
++      return true
++    }
++
++    // Indent/Outdent
++    case '>': {
++      vimState.shiftRightPending = true
++      return true
++    }
++    case '<': {
++      vimState.shiftLeftPending = true
++      return true
++    }
++
++    // Marks
++    case 'm': {
++      vimState.markPending = true
++      return true
++    }
++    case "'": {
++      vimState.gotoMarkPending = true
++      return true
++    }
++
++    // Search
++    case '/': {
++      vimState.searchActive = true
++      vimState.searchQuery = ''
++      view.dispatch(state.tr) // trigger decoration update for search bar
++      return true
++    }
++    case 'n': {
++      if (vimState.searchTerm) {
++        vimState.searchHighlightsVisible = true
++        const matches = findAllMatches(
++          state,
++          vimState.searchTerm,
++          vimState.searchWholeWord,
++        )
++        if (matches.length > 0) {
++          let idx = matches.findIndex((m) => m > pos)
++          if (idx === -1) idx = 0 // wrap around
++          vimState.statusMessage = `${idx + 1}/${matches.length}`
++          view.dispatch(moveCursor(state, matches[idx]))
++          centerCursorInEditor(view, matches[idx])
++        } else {
++          vimState.statusMessage = 'pattern not found'
++          view.dispatch(state.tr)
++        }
++      }
++      clearPendingState(vimState)
++      return true
++    }
++    case 'N': {
++      if (vimState.searchTerm) {
++        vimState.searchHighlightsVisible = true
++        const matches = findAllMatches(
++          state,
++          vimState.searchTerm,
++          vimState.searchWholeWord,
++        )
++        if (matches.length > 0) {
++          let idx = -1
++          for (let i = matches.length - 1; i >= 0; i--) {
++            if (matches[i] < pos) {
++              idx = i
++              break
++            }
++          }
++          if (idx === -1) idx = matches.length - 1 // wrap around
++          vimState.statusMessage = `${idx + 1}/${matches.length}`
++          view.dispatch(moveCursor(state, matches[idx]))
++          centerCursorInEditor(view, matches[idx])
++        } else {
++          vimState.statusMessage = 'pattern not found'
++          view.dispatch(state.tr)
++        }
++      }
++      clearPendingState(vimState)
++      return true
++    }
++    case '*': {
++      const word = wordUnderCursor(state, pos)
++      if (word) {
++        vimState.searchTerm = word
++        vimState.searchWholeWord = true
++        vimState.searchHighlightsVisible = true
++        const matches = findAllMatches(state, word, true)
++        if (matches.length > 0) {
++          let idx = matches.findIndex((m) => m > pos)
++          if (idx === -1) idx = 0 // wrap around
++          vimState.statusMessage = `${idx + 1}/${matches.length}`
++          view.dispatch(moveCursor(state, matches[idx]))
++          centerCursorInEditor(view, matches[idx])
++        }
++      }
++      clearPendingState(vimState)
++      return true
++    }
++
++    // Dot repeat
++    case '.': {
++      if (vimState.lastAction) {
++        replayLastAction(view, vimState, commands)
++      }
++      clearPendingState(vimState)
++      return true
++    }
++  }
++
++  // Consume all remaining keys in normal mode to prevent them from inserting text
++  if (key.length === 1) {
++    return true
++  }
++
++  return false
++}
+diff --git a/apps/web/src/vim/vendor/motions.ts b/apps/web/src/vim/vendor/motions.ts
+new file mode 100644
+index 00000000..377f7e17
+--- /dev/null
++++ b/apps/web/src/vim/vendor/motions.ts
+@@ -0,0 +1,811 @@
++// @ts-nocheck -- vendored vim-prosemirror predates this repo's strict index checks; see README.md.
++import { EditorState, Selection } from '@tiptap/pm/state'
++import {
++  lineStart,
++  lineEnd,
++  firstNonBlank,
++  clampPos,
++  isWordChar,
++  isWhitespace,
++  charAt,
++  lineStartAt,
++  lineEndAt,
++} from './utils'
++
++/**
++ * Find the next valid text cursor position searching forward from pos.
++ */
++function findNextTextPos(state: EditorState, pos: number): number | null {
++  try {
++    const $pos = state.doc.resolve(Math.min(pos, state.doc.content.size))
++    const sel = Selection.findFrom($pos, 1, true)
++    return sel ? sel.$from.pos : null
++  } catch {
++    return null
++  }
++}
++
++/**
++ * Find the previous valid text cursor position searching backward from pos.
++ */
++function findPrevTextPos(state: EditorState, pos: number): number | null {
++  try {
++    const $pos = state.doc.resolve(Math.max(pos, 0))
++    const sel = Selection.findFrom($pos, -1, true)
++    return sel ? sel.$from.pos : null
++  } catch {
++    return null
++  }
++}
++
++/**
++ * Move left by one character; wraps to end of previous line at line start.
++ */
++export function motionLeft(state: EditorState, pos: number): number {
++  const $pos = state.doc.resolve(pos)
++  if ($pos.depth === 0) return pos
++
++  const start = lineStartAt(state, pos)
++  if (pos > start) return pos - 1
++
++  // At line start, find the end of the previous textblock
++  try {
++    const beforeTextblock = $pos.before($pos.depth)
++    if (beforeTextblock <= 0) return pos
++    const $before = state.doc.resolve(beforeTextblock)
++    const prevSel = Selection.findFrom($before, -1, true)
++    if (!prevSel) return pos
++    const $prev = prevSel.$from
++    return $prev.end($prev.depth)
++  } catch {
++    return pos
++  }
++}
++
++/**
++ * Move right by one character; wraps to start of next line at line end.
++ */
++export function motionRight(state: EditorState, pos: number): number {
++  const $pos = state.doc.resolve(pos)
++  if ($pos.depth === 0) return pos
++
++  const end = lineEndAt(state, pos)
++  if (pos < end) return pos + 1
++
++  // At line end, find the start of the next textblock
++  try {
++    const afterTextblock = $pos.after($pos.depth)
++    if (afterTextblock >= state.doc.content.size) return pos
++    const $after = state.doc.resolve(afterTextblock)
++    const nextSel = Selection.findFrom($after, 1, true)
++    if (!nextSel) return pos
++    const $next = nextSel.$from
++    return $next.start($next.depth)
++  } catch {
++    return pos
++  }
++}
++
++/**
++ * Move down by one line, trying to preserve column offset.
++ * Uses Selection.findFrom to correctly traverse nested structures
++ * (lists, blockquotes, etc.) and skip leaf nodes (hr).
++ */
++export function motionDown(
++  state: EditorState,
++  pos: number,
++  goalColumn?: number,
++): number {
++  const $pos = state.doc.resolve(pos)
++  if ($pos.depth === 0) {
++    // At document root, try to find a textblock forward
++    const next = findNextTextPos(state, pos)
++    return next ?? pos
++  }
++
++  const currentLineStart = $pos.start($pos.depth)
++  const currentOffset =
++    goalColumn !== undefined ? goalColumn : pos - currentLineStart
++
++  // Find the next textblock after the current one
++  try {
++    const afterTextblock = $pos.after($pos.depth)
++    if (afterTextblock >= state.doc.content.size) return pos
++
++    const $after = state.doc.resolve(afterTextblock)
++    const nextSel = Selection.findFrom($after, 1, true)
++    if (!nextSel) return pos
++
++    const $next = nextSel.$from
++    const nextLineStart = $next.start($next.depth)
++    const nextLineEnd = $next.end($next.depth)
++    const nextLineLen = nextLineEnd - nextLineStart
++    return nextLineStart + Math.min(currentOffset, nextLineLen)
++  } catch {
++    return pos
++  }
++}
++
++/**
++ * Move up by one line, trying to preserve column offset.
++ * Uses Selection.findFrom to correctly traverse nested structures.
++ */
++export function motionUp(
++  state: EditorState,
++  pos: number,
++  goalColumn?: number,
++): number {
++  const $pos = state.doc.resolve(pos)
++  if ($pos.depth === 0) {
++    const prev = findPrevTextPos(state, pos)
++    return prev ?? pos
++  }
++
++  const currentLineStart = $pos.start($pos.depth)
++  const currentOffset =
++    goalColumn !== undefined ? goalColumn : pos - currentLineStart
++
++  // Find the previous textblock before the current one
++  try {
++    const beforeTextblock = $pos.before($pos.depth)
++    if (beforeTextblock <= 0) return pos
++
++    const $before = state.doc.resolve(beforeTextblock)
++    const prevSel = Selection.findFrom($before, -1, true)
++    if (!prevSel) return pos
++
++    const $prev = prevSel.$from
++    const prevLineStart = $prev.start($prev.depth)
++    const prevLineEnd = $prev.end($prev.depth)
++    const prevLineLen = prevLineEnd - prevLineStart
++    return prevLineStart + Math.min(currentOffset, prevLineLen)
++  } catch {
++    return pos
++  }
++}
++
++/**
++ * Move to start of line (position 0 of text content).
++ */
++export function motionLineStart(state: EditorState, pos: number): number {
++  return lineStartAt(state, pos)
++}
++
++/**
++ * Move to first non-blank character of line.
++ */
++export function motionFirstNonBlank(state: EditorState): number {
++  return firstNonBlank(state)
++}
++
++/**
++ * Move to end of line (last character position).
++ */
++export function motionLineEnd(state: EditorState, pos: number): number {
++  const end = lineEndAt(state, pos)
++  return end
++}
++
++/**
++ * Move to start of document.
++ */
++export function motionDocStart(state: EditorState): number {
++  // Position at the start of the first text node
++  try {
++    const $start = state.doc.resolve(0)
++    // Find the first text position
++    let pos = 0
++    state.doc.nodesBetween(0, state.doc.content.size, (node, nodePos) => {
++      if (pos > 0) return false
++      if (node.isTextblock) {
++        pos = nodePos + 1
++        return false
++      }
++      return true
++    })
++    return pos || 1
++  } catch {
++    return 1
++  }
++}
++
++/**
++ * Move to end of document.
++ */
++export function motionDocEnd(state: EditorState): number {
++  // Position at the end of the last text node
++  let lastPos = state.doc.content.size
++  let found = 0
++  state.doc.nodesBetween(0, state.doc.content.size, (node, nodePos) => {
++    if (node.isTextblock) {
++      found = nodePos + 1 + node.content.size
++    }
++    return true
++  })
++  return found || lastPos
++}
++
++/**
++ * Helper: cross to the start of the next textblock from after the current one.
++ */
++function crossToNextTextblock(
++  state: EditorState,
++  $pos: ReturnType<typeof state.doc.resolve>,
++): number | null {
++  try {
++    const afterNode = $pos.after($pos.depth)
++    if (afterNode >= state.doc.content.size) return null
++    const $after = state.doc.resolve(afterNode)
++    const nextSel = Selection.findFrom($after, 1, true)
++    if (!nextSel) return null
++    return nextSel.$from.start(nextSel.$from.depth)
++  } catch {
++    return null
++  }
++}
++
++/**
++ * Helper: cross to the end of the previous textblock from before the current one.
++ */
++function crossToPrevTextblock(
++  state: EditorState,
++  $pos: ReturnType<typeof state.doc.resolve>,
++): number | null {
++  try {
++    const beforeNode = $pos.before($pos.depth)
++    if (beforeNode <= 0) return null
++    const $before = state.doc.resolve(beforeNode)
++    const prevSel = Selection.findFrom($before, -1, true)
++    if (!prevSel) return null
++    return prevSel.$from.end(prevSel.$from.depth)
++  } catch {
++    return null
++  }
++}
++
++/**
++ * Move forward by one word.
++ */
++export function motionWordForward(state: EditorState, pos: number): number {
++  const docSize = state.doc.content.size
++  const $pos = state.doc.resolve(pos)
++  if ($pos.depth === 0) {
++    const next = findNextTextPos(state, pos)
++    return next ?? pos
++  }
++
++  const lineEndPos = $pos.end($pos.depth)
++
++  // First check if we're at the end of a line and need to cross to next
++  if (pos >= lineEndPos) {
++    return crossToNextTextblock(state, $pos) ?? pos
++  }
++
++  // Walk through text to find next word boundary
++  let current = pos
++  const ch = charAt(state, current)
++
++  if (isWordChar(ch)) {
++    // Skip rest of current word
++    while (current < lineEndPos && isWordChar(charAt(state, current))) {
++      current++
++    }
++    // Skip whitespace
++    while (current < lineEndPos && isWhitespace(charAt(state, current))) {
++      current++
++    }
++  } else if (isWhitespace(ch)) {
++    // Skip whitespace
++    while (current < lineEndPos && isWhitespace(charAt(state, current))) {
++      current++
++    }
++  } else {
++    // Non-word, non-whitespace (punctuation)
++    while (
++      current < lineEndPos &&
++      !isWordChar(charAt(state, current)) &&
++      !isWhitespace(charAt(state, current))
++    ) {
++      current++
++    }
++    // Skip whitespace
++    while (current < lineEndPos && isWhitespace(charAt(state, current))) {
++      current++
++    }
++  }
++
++  if (current >= lineEndPos) {
++    // Move to next textblock start
++    return crossToNextTextblock(state, $pos) ?? lineEndPos
++  }
++
++  return current
++}
++
++/**
++ * Move backward by one word.
++ */
++export function motionWordBackward(state: EditorState, pos: number): number {
++  const $pos = state.doc.resolve(pos)
++  if ($pos.depth === 0) {
++    const prev = findPrevTextPos(state, pos)
++    return prev ?? pos
++  }
++
++  const lineStartPos = $pos.start($pos.depth)
++
++  if (pos <= lineStartPos) {
++    // We're at the start of the line, cross to end of previous textblock
++    return crossToPrevTextblock(state, $pos) ?? pos
++  }
++
++  let current = pos - 1
++
++  // Skip whitespace backward
++  while (current > lineStartPos && isWhitespace(charAt(state, current))) {
++    current--
++  }
++
++  if (current <= lineStartPos) {
++    return lineStartPos
++  }
++
++  const ch = charAt(state, current)
++  if (isWordChar(ch)) {
++    while (current > lineStartPos && isWordChar(charAt(state, current - 1))) {
++      current--
++    }
++  } else {
++    // Non-word, non-whitespace (punctuation)
++    while (
++      current > lineStartPos &&
++      !isWordChar(charAt(state, current - 1)) &&
++      !isWhitespace(charAt(state, current - 1))
++    ) {
++      current--
++    }
++  }
++
++  return current
++}
++
++/**
++ * Move to the end of the current or next word (`e` motion). Lands on the last
++ * character of the word, treats runs of word characters and runs of
++ * punctuation as separate words, and skips across line boundaries.
++ */
++export function motionWordEnd(state: EditorState, pos: number): number {
++  let $line = state.doc.resolve(pos)
++  let current: number
++
++  if ($line.depth === 0) {
++    const next = findNextTextPos(state, pos)
++    if (next === null) return pos
++    $line = state.doc.resolve(next)
++    if ($line.depth === 0) return next
++    current = next
++  } else {
++    current = pos + 1
++  }
++
++  let lineEndPos = $line.end($line.depth)
++
++  // Advance past whitespace, crossing into following textblocks as needed,
++  // until we land on the first character of the target word.
++  while (true) {
++    if (current >= lineEndPos) {
++      const nextStart = crossToNextTextblock(state, $line)
++      if (nextStart === null) return pos
++      $line = state.doc.resolve(nextStart)
++      lineEndPos = $line.depth === 0 ? nextStart : $line.end($line.depth)
++      current = nextStart
++      continue
++    }
++    if (isWhitespace(charAt(state, current))) {
++      current++
++      continue
++    }
++    break
++  }
++
++  // Walk to the last character of this run of same-class characters.
++  const startIsWord = isWordChar(charAt(state, current))
++  while (current + 1 < lineEndPos) {
++    const nextCh = charAt(state, current + 1)
++    if (isWhitespace(nextCh) || isWordChar(nextCh) !== startIsWord) break
++    current++
++  }
++
++  return current
++}
++
++/**
++ * Move forward by one WORD (whitespace-delimited, `W` motion).
++ */
++export function motionWORDForward(state: EditorState, pos: number): number {
++  const $pos = state.doc.resolve(pos)
++  if ($pos.depth === 0) {
++    const next = findNextTextPos(state, pos)
++    return next ?? pos
++  }
++
++  const lineEndPos = $pos.end($pos.depth)
++  if (pos >= lineEndPos) {
++    return crossToNextTextblock(state, $pos) ?? pos
++  }
++
++  let current = pos
++  if (isWhitespace(charAt(state, current))) {
++    while (current < lineEndPos && isWhitespace(charAt(state, current))) current++
++  } else {
++    while (current < lineEndPos && !isWhitespace(charAt(state, current))) current++
++    while (current < lineEndPos && isWhitespace(charAt(state, current))) current++
++  }
++
++  if (current >= lineEndPos) {
++    return crossToNextTextblock(state, $pos) ?? lineEndPos
++  }
++  return current
++}
++
++/**
++ * Move backward by one WORD (whitespace-delimited, `B` motion).
++ */
++export function motionWORDBackward(state: EditorState, pos: number): number {
++  const $pos = state.doc.resolve(pos)
++  if ($pos.depth === 0) {
++    const prev = findPrevTextPos(state, pos)
++    return prev ?? pos
++  }
++
++  const lineStartPos = $pos.start($pos.depth)
++  if (pos <= lineStartPos) {
++    return crossToPrevTextblock(state, $pos) ?? pos
++  }
++
++  let current = pos - 1
++  while (current > lineStartPos && isWhitespace(charAt(state, current))) current--
++  if (current <= lineStartPos) return lineStartPos
++  while (current > lineStartPos && !isWhitespace(charAt(state, current - 1))) {
++    current--
++  }
++  return current
++}
++
++/**
++ * Move to the end of the current or next WORD (whitespace-delimited, `E`).
++ */
++export function motionWORDEnd(state: EditorState, pos: number): number {
++  let $line = state.doc.resolve(pos)
++  let current: number
++
++  if ($line.depth === 0) {
++    const next = findNextTextPos(state, pos)
++    if (next === null) return pos
++    $line = state.doc.resolve(next)
++    if ($line.depth === 0) return next
++    current = next
++  } else {
++    current = pos + 1
++  }
++
++  let lineEndPos = $line.end($line.depth)
++  while (true) {
++    if (current >= lineEndPos) {
++      const nextStart = crossToNextTextblock(state, $line)
++      if (nextStart === null) return pos
++      $line = state.doc.resolve(nextStart)
++      lineEndPos = $line.depth === 0 ? nextStart : $line.end($line.depth)
++      current = nextStart
++      continue
++    }
++    if (isWhitespace(charAt(state, current))) {
++      current++
++      continue
++    }
++    break
++  }
++
++  while (current + 1 < lineEndPos && !isWhitespace(charAt(state, current + 1))) {
++    current++
++  }
++  return current
++}
++
++/**
++ * Move backward to the end of the previous word (`ge` motion). Lands on the
++ * nearest word-end position strictly before the cursor.
++ */
++export function motionWordEndBackward(state: EditorState, pos: number): number {
++  let $line = state.doc.resolve(pos)
++  let current: number
++
++  if ($line.depth === 0) {
++    const prev = findPrevTextPos(state, pos)
++    if (prev === null) return pos
++    $line = state.doc.resolve(prev)
++    if ($line.depth === 0) return pos
++    current = prev
++  } else {
++    current = pos - 1
++  }
++
++  let lineStartPos = $line.start($line.depth)
++  let lineEndPos = $line.end($line.depth)
++
++  while (current >= 0) {
++    if (current < lineStartPos) {
++      const prevEnd = crossToPrevTextblock(state, $line)
++      if (prevEnd === null) return pos
++      $line = state.doc.resolve(prevEnd)
++      if ($line.depth === 0) return pos
++      lineStartPos = $line.start($line.depth)
++      lineEndPos = $line.end($line.depth)
++      current = lineEndPos - 1
++      continue
++    }
++    const ch = charAt(state, current)
++    if (!isWhitespace(ch)) {
++      const atLineEnd = current + 1 >= lineEndPos
++      const nextCh = atLineEnd ? '' : charAt(state, current + 1)
++      if (
++        atLineEnd ||
++        isWhitespace(nextCh) ||
++        isWordChar(nextCh) !== isWordChar(ch)
++      ) {
++        return current
++      }
++    }
++    current--
++  }
++  return pos
++}
++
++/**
++ * First non-blank character position on the line containing `pos`.
++ */
++export function motionFirstNonBlankAt(state: EditorState, pos: number): number {
++  const lineS = lineStartAt(state, pos)
++  const lineE = lineEndAt(state, pos)
++  let i = lineS
++  while (i < lineE && isWhitespace(charAt(state, i))) i++
++  return i
++}
++
++/**
++ * Last non-blank character position on the line containing `pos` (`g_` motion).
++ */
++export function motionLastNonBlankAt(state: EditorState, pos: number): number {
++  const lineS = lineStartAt(state, pos)
++  const lineE = lineEndAt(state, pos)
++  let i = lineE - 1
++  while (i > lineS && isWhitespace(charAt(state, i))) i--
++  return Math.max(i, lineS)
++}
++
++/**
++ * Collect the start position and emptiness of every textblock in the document.
++ */
++function collectTextblocks(
++  state: EditorState,
++): { start: number; empty: boolean }[] {
++  const blocks: { start: number; empty: boolean }[] = []
++  state.doc.descendants((node, nodePos) => {
++    if (node.isTextblock) {
++      blocks.push({ start: nodePos + 1, empty: node.content.size === 0 })
++      return false
++    }
++    return true
++  })
++  return blocks
++}
++
++/**
++ * Move forward to the next blank line / paragraph boundary (`}` motion).
++ */
++export function motionParagraphForward(
++  state: EditorState,
++  pos: number,
++): number {
++  const blocks = collectTextblocks(state)
++  for (const block of blocks) {
++    if (block.start > pos && block.empty) return block.start
++  }
++  return motionDocEnd(state)
++}
++
++/**
++ * Move backward to the previous blank line / paragraph boundary (`{` motion).
++ */
++export function motionParagraphBackward(
++  state: EditorState,
++  pos: number,
++): number {
++  const blocks = collectTextblocks(state)
++  for (let i = blocks.length - 1; i >= 0; i--) {
++    if (blocks[i].start < pos && blocks[i].empty) return blocks[i].start
++  }
++  return motionDocStart(state)
++}
++
++const BRACKET_PAIRS: Record<string, { match: string; forward: boolean }> = {
++  '(': { match: ')', forward: true },
++  '[': { match: ']', forward: true },
++  '{': { match: '}', forward: true },
++  ')': { match: '(', forward: false },
++  ']': { match: '[', forward: false },
++  '}': { match: '{', forward: false },
++}
++
++/**
++ * Jump to the bracket matching the first bracket at or after the cursor on the
++ * current line (`%` motion). Respects nesting.
++ */
++export function motionMatchingBracket(state: EditorState, pos: number): number {
++  const $pos = state.doc.resolve(pos)
++  if ($pos.depth === 0) return pos
++  const lineEndPos = $pos.end($pos.depth)
++
++  let bracketPos = -1
++  let bracket = ''
++  for (let i = pos; i < lineEndPos; i++) {
++    const ch = charAt(state, i)
++    if (ch.length === 1 && BRACKET_PAIRS[ch]) {
++      bracketPos = i
++      bracket = ch
++      break
++    }
++  }
++  if (bracketPos === -1) return pos
++
++  const { match, forward } = BRACKET_PAIRS[bracket]
++  const docSize = state.doc.content.size
++  let depth = 0
++
++  if (forward) {
++    for (let i = bracketPos; i < docSize; i++) {
++      const ch = charAt(state, i)
++      if (ch === bracket) depth++
++      else if (ch === match) {
++        depth--
++        if (depth === 0) return i
++      }
++    }
++  } else {
++    for (let i = bracketPos; i >= 0; i--) {
++      const ch = charAt(state, i)
++      if (ch === bracket) depth++
++      else if (ch === match) {
++        depth--
++        if (depth === 0) return i
++      }
++    }
++  }
++  return pos
++}
++
++/**
++ * Forward find char on current line (f motion).
++ */
++export function motionFindCharForward(
++  state: EditorState,
++  pos: number,
++  char: string,
++): number | null {
++  const $pos = state.doc.resolve(pos)
++  if ($pos.depth === 0) return null
++  const end = $pos.end($pos.depth)
++  for (let i = pos + 1; i <= end; i++) {
++    if (charAt(state, i) === char) {
++      return i
++    }
++  }
++  return null
++}
++
++/**
++ * Backward find char on current line (F motion).
++ */
++export function motionFindCharBackward(
++  state: EditorState,
++  pos: number,
++  char: string,
++): number | null {
++  const $pos = state.doc.resolve(pos)
++  if ($pos.depth === 0) return null
++  const start = $pos.start($pos.depth)
++  for (let i = pos - 1; i >= start; i--) {
++    if (charAt(state, i) === char) {
++      return i
++    }
++  }
++  return null
++}
++
++/**
++ * Forward till char on current line (t motion) — stops one before the char.
++ */
++export function motionTillCharForward(
++  state: EditorState,
++  pos: number,
++  char: string,
++): number | null {
++  const found = motionFindCharForward(state, pos, char)
++  if (found !== null && found > pos + 1) {
++    return found - 1
++  } else if (found !== null && found === pos + 1) {
++    return found - 1 // still move, landing on pos itself might be same spot — return it anyway
++  }
++  return found !== null ? found - 1 : null
++}
++
++/**
++ * Backward till char on current line (T motion) — stops one after the char.
++ */
++export function motionTillCharBackward(
++  state: EditorState,
++  pos: number,
++  char: string,
++): number | null {
++  const found = motionFindCharBackward(state, pos, char)
++  if (found !== null) {
++    return found + 1
++  }
++  return null
++}
++
++/**
++ * Half-page down motion.
++ */
++export function motionHalfPageDown(state: EditorState, pos: number): number {
++  let current = pos
++  const lines = 15 // approximate half-page
++  for (let i = 0; i < lines; i++) {
++    const next = motionDown(state, current)
++    if (next === current) break
++    current = next
++  }
++  return current
++}
++
++/**
++ * Half-page up motion.
++ */
++export function motionHalfPageUp(state: EditorState, pos: number): number {
++  let current = pos
++  const lines = 15
++  for (let i = 0; i < lines; i++) {
++    const next = motionUp(state, current)
++    if (next === current) break
++    current = next
++  }
++  return current
++}
++
++/**
++ * Full-page down motion.
++ */
++export function motionFullPageDown(state: EditorState, pos: number): number {
++  let current = pos
++  const lines = 30
++  for (let i = 0; i < lines; i++) {
++    const next = motionDown(state, current)
++    if (next === current) break
++    current = next
++  }
++  return current
++}
++
++/**
++ * Full-page up motion.
++ */
++export function motionFullPageUp(state: EditorState, pos: number): number {
++  let current = pos
++  const lines = 30
++  for (let i = 0; i < lines; i++) {
++    const next = motionUp(state, current)
++    if (next === current) break
++    current = next
++  }
++  return current
++}
+diff --git a/apps/web/src/vim/vendor/operators.ts b/apps/web/src/vim/vendor/operators.ts
+new file mode 100644
+index 00000000..7534f4df
+--- /dev/null
++++ b/apps/web/src/vim/vendor/operators.ts
+@@ -0,0 +1,406 @@
++// @ts-nocheck -- vendored vim-prosemirror predates this repo's strict index checks; see README.md.
++import {
++  EditorState,
++  Transaction,
++  TextSelection,
++  Selection,
++} from '@tiptap/pm/state'
++import { VimState } from './types'
++import {
++  lineStartAt,
++  lineEndAt,
++  charAt,
++  isWordChar,
++  isWhitespace,
++  paragraphBounds,
++  lineBounds,
++} from './utils'
++import { writeSystemClipboardRange } from './clipboard'
++
++/**
++ * Resolve a text object, returning { from, to } positions.
++ */
++export function resolveTextObject(
++  state: EditorState,
++  pos: number,
++  type: 'i' | 'a',
++  object: string,
++): { from: number; to: number } | null {
++  if (object === 'w') {
++    return resolveWordObject(state, pos)
++  }
++
++  const pairs: Record<string, [string, string]> = {
++    '(': ['(', ')'],
++    ')': ['(', ')'],
++    '[': ['[', ']'],
++    ']': ['[', ']'],
++    '{': ['{', '}'],
++    '}': ['{', '}'],
++    '<': ['<', '>'],
++    '>': ['<', '>'],
++    "'": ["'", "'"],
++    '"': ['"', '"'],
++    '`': ['`', '`'],
++  }
++
++  const pair = pairs[object]
++  if (!pair) return null
++
++  return resolveDelimiterObject(state, pos, type, pair[0], pair[1])
++}
++
++function resolveWordObject(
++  state: EditorState,
++  pos: number,
++): { from: number; to: number } | null {
++  const $pos = state.doc.resolve(pos)
++  const lineS = $pos.start($pos.depth)
++  const lineE = $pos.end($pos.depth)
++
++  const ch = charAt(state, pos)
++  if (!ch) return null
++
++  let from = pos
++  let to = pos
++
++  if (isWordChar(ch)) {
++    // Expand to cover full word
++    while (from > lineS && isWordChar(charAt(state, from - 1))) from--
++    while (to < lineE && isWordChar(charAt(state, to))) to++
++  } else if (isWhitespace(ch)) {
++    while (from > lineS && isWhitespace(charAt(state, from - 1))) from--
++    while (to < lineE && isWhitespace(charAt(state, to))) to++
++  } else {
++    // Punctuation
++    while (
++      from > lineS &&
++      !isWordChar(charAt(state, from - 1)) &&
++      !isWhitespace(charAt(state, from - 1))
++    )
++      from--
++    while (
++      to < lineE &&
++      !isWordChar(charAt(state, to)) &&
++      !isWhitespace(charAt(state, to))
++    )
++      to++
++  }
++
++  return { from, to }
++}
++
++function resolveDelimiterObject(
++  state: EditorState,
++  pos: number,
++  type: 'i' | 'a',
++  open: string,
++  close: string,
++): { from: number; to: number } | null {
++  // For quotes, simple scan within current paragraph
++  const $pos = state.doc.resolve(pos)
++  const lineS = $pos.start($pos.depth)
++  const lineE = $pos.end($pos.depth)
++  const text = state.doc.textBetween(lineS, lineE, '\n', '\n')
++  const offset = pos - lineS
++
++  if (open === close) {
++    // Quote-like delimiters: find surrounding pair
++    let openIdx = -1
++    let closeIdx = -1
++
++    // Find the quote pair that contains the cursor
++    const indices: number[] = []
++    for (let i = 0; i < text.length; i++) {
++      if (text[i] === open) indices.push(i)
++    }
++
++    // Find a pair that contains the offset
++    for (let i = 0; i < indices.length - 1; i += 2) {
++      if (indices[i] <= offset && offset <= indices[i + 1]) {
++        openIdx = indices[i]
++        closeIdx = indices[i + 1]
++        break
++      }
++    }
++
++    // If cursor is on a delimiter, try to find pair starting from it
++    if (openIdx === -1 && text[offset] === open) {
++      for (let i = 0; i < indices.length - 1; i++) {
++        if (indices[i] === offset) {
++          openIdx = indices[i]
++          closeIdx = indices[i + 1]
++          break
++        }
++      }
++    }
++
++    if (openIdx === -1 || closeIdx === -1) return null
++
++    if (type === 'i') {
++      return { from: lineS + openIdx + 1, to: lineS + closeIdx }
++    } else {
++      return { from: lineS + openIdx, to: lineS + closeIdx + 1 }
++    }
++  } else {
++    // Bracket-like delimiters: handle nesting
++    let depth = 0
++    let openIdx = -1
++
++    // Search backward for opening bracket
++    for (let i = offset; i >= 0; i--) {
++      if (text[i] === close && i !== offset) depth++
++      if (text[i] === open) {
++        if (depth === 0) {
++          openIdx = i
++          break
++        }
++        depth--
++      }
++    }
++
++    if (openIdx === -1) return null
++
++    // Search forward for closing bracket
++    depth = 0
++    let closeIdx = -1
++    for (let i = openIdx + 1; i < text.length; i++) {
++      if (text[i] === open) depth++
++      if (text[i] === close) {
++        if (depth === 0) {
++          closeIdx = i
++          break
++        }
++        depth--
++      }
++    }
++
++    if (closeIdx === -1) return null
++
++    if (type === 'i') {
++      return { from: lineS + openIdx + 1, to: lineS + closeIdx }
++    } else {
++      return { from: lineS + openIdx, to: lineS + closeIdx + 1 }
++    }
++  }
++}
++
++/**
++ * Execute a delete operation on the given range.
++ * Returns the transaction and the deleted text.
++ */
++export function executeDelete(
++  state: EditorState,
++  from: number,
++  to: number,
++  _vimState: VimState,
++  linewise: boolean = false,
++): Transaction {
++  void writeSystemClipboardRange(state, from, to, linewise)
++
++  let tr: Transaction
++
++  if (linewise) {
++    tr = state.tr.delete(from, to)
++    const newPos = Math.min(from, tr.doc.content.size)
++    try {
++      const $pos = tr.doc.resolve(newPos)
++      const sel =
++        Selection.findFrom($pos, 1, true) || Selection.findFrom($pos, -1, true)
++      if (sel) tr.setSelection(sel)
++    } catch {
++      // leave as-is
++    }
++  } else {
++    tr = state.tr.delete(from, to)
++    const newPos = Math.min(from, tr.doc.content.size)
++    try {
++      tr.setSelection(TextSelection.create(tr.doc, newPos))
++    } catch {
++      // leave selection as-is
++    }
++  }
++
++  return tr
++}
++
++/**
++ * Execute a yank operation on the given range.
++ * Does not modify the document.
++ */
++export function executeYank(
++  state: EditorState,
++  from: number,
++  to: number,
++  _vimState: VimState,
++  linewise: boolean = false,
++): void {
++  void writeSystemClipboardRange(state, from, to, linewise)
++}
++
++/**
++ * Execute a change operation: delete range, then enter insert mode.
++ * Returns the transaction.
++ */
++export function executeChange(
++  state: EditorState,
++  from: number,
++  to: number,
++  vimState: VimState,
++  linewise: boolean = false,
++): Transaction {
++  void writeSystemClipboardRange(state, from, to, linewise)
++
++  let tr: Transaction
++
++  if (linewise) {
++    // Delete the selected lines and replace with a single empty paragraph
++    tr = state.tr.delete(from, to)
++    const paragraphType = state.schema.nodes.paragraph
++    if (paragraphType) {
++      const insertAt = Math.min(from, tr.doc.content.size)
++      tr.insert(insertAt, paragraphType.create())
++      try {
++        tr.setSelection(TextSelection.create(tr.doc, insertAt + 1))
++      } catch {
++        // leave as-is
++      }
++    }
++  } else {
++    tr = state.tr.delete(from, to)
++    const newPos = Math.min(from, tr.doc.content.size)
++    try {
++      tr.setSelection(TextSelection.create(tr.doc, newPos))
++    } catch {
++      // leave selection as-is
++    }
++  }
++
++  vimState.mode = 'insert'
++  return tr
++}
++
++/**
++ * Delete a number of lines starting from the current cursor position.
++ */
++export function deleteLines(
++  state: EditorState,
++  pos: number,
++  count: number,
++  _vimState: VimState,
++): Transaction {
++  let from = lineBounds(state, pos).from
++  let to = from
++
++  for (let i = 0; i < count; i++) {
++    const bounds = lineBounds(
++      state,
++      Math.min(to + 1, state.doc.content.size - 1),
++    )
++    to = bounds.to
++    if (to >= state.doc.content.size) break
++  }
++
++  to = Math.min(to, state.doc.content.size)
++
++  void writeSystemClipboardRange(state, from, to, true)
++
++  const tr = state.tr.delete(from, to)
++
++  // Position cursor at start of next (or previous) line
++  const newPos = Math.min(from, tr.doc.content.size)
++  try {
++    const $pos = tr.doc.resolve(newPos)
++    const sel =
++      Selection.findFrom($pos, 1, true) || Selection.findFrom($pos, -1, true)
++    if (sel) tr.setSelection(sel)
++  } catch {
++    // leave as-is
++  }
++
++  return tr
++}
++
++/**
++ * Yank a number of lines starting from the current cursor position.
++ */
++export function yankLines(
++  state: EditorState,
++  pos: number,
++  count: number,
++  _vimState: VimState,
++): void {
++  let from = lineBounds(state, pos).from
++  let to = from
++
++  for (let i = 0; i < count; i++) {
++    const bounds = lineBounds(
++      state,
++      Math.min(to + 1, state.doc.content.size - 1),
++    )
++    to = bounds.to
++    if (to >= state.doc.content.size) break
++  }
++
++  to = Math.min(to, state.doc.content.size)
++
++  void writeSystemClipboardRange(state, from, to, true)
++}
++
++/**
++ * Change a number of lines (clear content, enter insert mode).
++ */
++export function changeLines(
++  state: EditorState,
++  pos: number,
++  count: number,
++  vimState: VimState,
++): Transaction {
++  // For `cc` with count, delete extra lines and clear the first one
++  const $pos = state.doc.resolve(pos)
++  const firstLineStart = $pos.start($pos.depth)
++  const firstLineEnd = $pos.end($pos.depth)
++
++  if (count <= 1) {
++    // Just clear the content of the current line
++    void writeSystemClipboardRange(state, firstLineStart, firstLineEnd, true)
++    const tr = state.tr.delete(firstLineStart, firstLineEnd)
++    tr.setSelection(TextSelection.create(tr.doc, firstLineStart))
++    vimState.mode = 'insert'
++    return tr
++  }
++
++  // Multiple lines: collect text, delete all lines, keep one empty paragraph
++  let from = lineBounds(state, pos).from
++  let to = from
++  for (let i = 0; i < count; i++) {
++    const bounds = lineBounds(
++      state,
++      Math.min(to + 1, state.doc.content.size - 1),
++    )
++    to = bounds.to
++    if (to >= state.doc.content.size) break
++  }
++  to = Math.min(to, state.doc.content.size)
++
++  void writeSystemClipboardRange(state, from, to, true)
++
++  // Delete all the lines
++  const tr = state.tr.delete(from, to)
++
++  // Insert an empty paragraph
++  const paragraphType = state.schema.nodes.paragraph
++  if (paragraphType) {
++    tr.insert(from, paragraphType.create())
++  }
++
++  const newPos = Math.min(from + 1, tr.doc.content.size)
++  try {
++    tr.setSelection(TextSelection.create(tr.doc, newPos))
++  } catch {
++    // leave as-is
++  }
++
++  vimState.mode = 'insert'
++  return tr
++}
+diff --git a/apps/web/src/vim/vendor/state.ts b/apps/web/src/vim/vendor/state.ts
+new file mode 100644
+index 00000000..317756e1
+--- /dev/null
++++ b/apps/web/src/vim/vendor/state.ts
+@@ -0,0 +1,267 @@
++// @ts-nocheck -- vendored vim-prosemirror predates this repo's strict index checks; see README.md.
++import {
++  Plugin,
++  PluginKey,
++  EditorState,
++  Selection,
++  Transaction,
++} from '@tiptap/pm/state'
++import { Decoration, DecorationSet, EditorView } from '@tiptap/pm/view'
++import { Mode, VimState, VimEditorCommands, defaultVimState } from './types'
++import { handleKeyDown } from './keyHandler'
++import { findAllMatches } from './utils'
++
++export const vimPluginKey = new PluginKey<VimState>('vimMode')
++
++/**
++ * t3-nvim: lets the host start in another mode and run its own mappings
++ * first. `next` runs the vim key handler, for the real event or a synthetic
++ * key, as a mapping's right-hand side does.
++ */
++export interface VimPluginOptions {
++  initialMode?: Mode
++  handleKeyDown?: (
++    view: EditorView,
++    event: KeyboardEvent,
++    vimState: VimState,
++    next: (event: KeyboardEvent) => boolean,
++  ) => boolean
++}
++
++export function createVimPlugin(
++  commands: VimEditorCommands,
++  options: VimPluginOptions = {},
++): Plugin<VimState> {
++  const vimState = defaultVimState()
++  if (options.initialMode) vimState.mode = options.initialMode
++
++  return new Plugin<VimState>({
++    key: vimPluginKey,
++
++    state: {
++      init(): VimState {
++        return vimState
++      },
++      apply(tr: Transaction, value: VimState): VimState {
++        // Map mark positions through document changes
++        if (tr.docChanged && Object.keys(value.marks).length > 0) {
++          const newMarks: Record<string, number> = {}
++          for (const [key, pos] of Object.entries(value.marks)) {
++            newMarks[key] = tr.mapping.map(pos)
++          }
++          value.marks = newMarks
++        }
++        return value
++      },
++    },
++
++    view(editorView) {
++      // Create search bar element
++      const searchBar = document.createElement('div')
++      searchBar.className = 'vim-search-bar'
++      searchBar.style.display = 'none'
++
++      const searchPrefix = document.createElement('span')
++      searchPrefix.className = 'vim-search-prefix'
++      searchPrefix.textContent = '/'
++      searchBar.appendChild(searchPrefix)
++
++      const searchInput = document.createElement('span')
++      searchInput.className = 'vim-search-input'
++      searchBar.appendChild(searchInput)
++
++      const searchCursor = document.createElement('span')
++      searchCursor.className = 'vim-search-cursor'
++      searchCursor.textContent = '\u2588'
++      searchBar.appendChild(searchCursor)
++
++      // Insert after the editor
++      editorView.dom.parentNode?.insertBefore(
++        searchBar,
++        editorView.dom.nextSibling,
++      )
++
++      return {
++        update() {
++          if (vimState.searchActive) {
++            searchBar.style.display = 'flex'
++            searchInput.textContent = vimState.searchQuery
++          } else {
++            searchBar.style.display = 'none'
++          }
++        },
++        destroy() {
++          searchBar.remove()
++        },
++      }
++    },
++
++    props: {
++      handleDOMEvents: {
++        mouseup: (view: EditorView) => {
++          setTimeout(() => {
++            const { from, to } = view.state.selection
++            if (from !== to && vimState.mode === 'normal') {
++              // Native selection in normal mode → enter visual mode
++              vimState.mode = 'visual'
++              vimState.visualAnchor = from
++              vimState.visualHead = to > from ? to - 1 : from
++              view.dispatch(view.state.tr)
++            } else if (
++              from === to &&
++              (vimState.mode === 'visual' || vimState.mode === 'visual-line')
++            ) {
++              // Click (empty selection) in visual mode → exit to normal
++              vimState.mode = 'normal'
++              vimState.visualAnchor = null
++              vimState.visualHead = null
++              view.dispatch(view.state.tr)
++            }
++          }, 0)
++          return false
++        },
++      },
++
++      handleKeyDown(view: EditorView, event: KeyboardEvent) {
++        const next = (keyEvent: KeyboardEvent) =>
++          handleKeyDown(view, keyEvent, vimState, commands)
++        return options.handleKeyDown
++          ? options.handleKeyDown(view, event, vimState, next)
++          : next(event)
++      },
++
++      handleTextInput(
++        _view: EditorView,
++        _from: number,
++        _to: number,
++        text: string,
++      ) {
++        if (vimState.isTrackingInsert) {
++          vimState.insertTextBuffer += text
++        }
++        return false
++      },
++
++      attributes(_state: any) {
++        return {
++          'data-vim-mode': vimState.mode,
++          class: `vim-mode vim-mode-${vimState.mode}`,
++        }
++      },
++
++      decorations(state: EditorState) {
++        const decorations: Decoration[] = []
++        const cursorPos = vimState.visualHead ?? state.selection.$head.pos
++
++        if (vimState.mode !== 'insert' && vimState.mode !== 'replace') {
++          // Block cursor
++          try {
++            let $pos = state.doc.resolve(cursorPos)
++            // If at document root (depth 0), find nearest textblock
++            if ($pos.depth === 0) {
++              const sel =
++                Selection.findFrom($pos, 1, true) ||
++                Selection.findFrom($pos, -1, true)
++              if (sel) $pos = sel.$from
++            }
++            if ($pos.depth > 0) {
++              const lineEnd = $pos.end($pos.depth)
++              if (cursorPos < lineEnd) {
++                decorations.push(
++                  Decoration.inline(cursorPos, cursorPos + 1, {
++                    class: 'vim-block-cursor',
++                  }),
++                )
++              } else {
++                decorations.push(
++                  Decoration.widget(
++                    cursorPos,
++                    () => {
++                      const span = document.createElement('span')
++                      span.className = 'vim-block-cursor-eol'
++                      span.textContent = '\u00a0'
++                      return span
++                    },
++                    { side: 0 },
++                  ),
++                )
++              }
++            }
++          } catch {
++            // Position invalid, skip cursor decoration
++          }
++
++          // Visual selection highlight via decoration (more reliable than ::selection)
++          if (
++            (vimState.mode === 'visual' || vimState.mode === 'visual-line') &&
++            state.selection.from < state.selection.to
++          ) {
++            decorations.push(
++              Decoration.inline(state.selection.from, state.selection.to, {
++                class: 'vim-visual-selection',
++              }),
++            )
++
++            // Inline decorations won't visibly highlight empty textblocks, so
++            // add a block-level decoration for selected empty lines.
++            state.doc.nodesBetween(
++              state.selection.from,
++              state.selection.to,
++              (node, pos) => {
++                if (
++                  node.isTextblock &&
++                  node.content.size === 0 &&
++                  state.selection.from <= pos + node.nodeSize &&
++                  state.selection.to >= pos
++                ) {
++                  decorations.push(
++                    Decoration.node(pos, pos + node.nodeSize, {
++                      class: 'vim-visual-selection-line',
++                    }),
++                  )
++                }
++              },
++            )
++          }
++        }
++
++        // Search match highlights (visible in all modes)
++        const activeSearchTerm = vimState.searchActive
++          ? vimState.searchQuery
++          : vimState.searchHighlightsVisible
++            ? vimState.searchTerm
++            : ''
++        if (activeSearchTerm) {
++          const wholeWord = !vimState.searchActive && vimState.searchWholeWord
++          const matches = findAllMatches(state, activeSearchTerm, wholeWord)
++          for (const matchPos of matches) {
++            const end = matchPos + activeSearchTerm.length
++            if (end <= state.doc.content.size) {
++              const isCurrent = matchPos <= cursorPos && cursorPos < end
++              decorations.push(
++                Decoration.inline(matchPos, end, {
++                  class: isCurrent
++                    ? 'vim-search-match-current'
++                    : 'vim-search-match',
++                }),
++              )
++            }
++          }
++        }
++
++        return decorations.length > 0
++          ? DecorationSet.create(state.doc, decorations)
++          : DecorationSet.empty
++      },
++    },
++  })
++}
++
++/**
++ * Get the current vim state from an EditorState.
++ */
++export function getVimStateFromEditorState(
++  state: EditorState,
++): VimState | null {
++  return vimPluginKey.getState(state) ?? null
++}
+diff --git a/apps/web/src/vim/vendor/types.ts b/apps/web/src/vim/vendor/types.ts
+new file mode 100644
+index 00000000..6e02a486
+--- /dev/null
++++ b/apps/web/src/vim/vendor/types.ts
+@@ -0,0 +1,105 @@
++// @ts-nocheck -- vendored vim-prosemirror predates this repo's strict index checks; see README.md.
++import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
++
++export type Mode = 'normal' | 'insert' | 'replace' | 'visual' | 'visual-line'
++
++export interface Register {
++  text: string
++  linewise: boolean
++  content: ProseMirrorNode[] | null
++}
++
++export interface RepeatableAction {
++  type:
++    | 'command'
++    | 'operator-linewise'
++    | 'operator-motion'
++    | 'operator-textobject'
++    | 'insert-command'
++  key: string
++  count: number
++  operator?: 'd' | 'y' | 'c'
++  motion?: string
++  findChar?: string
++  findMotion?: 'f' | 'F' | 't' | 'T'
++  textObject?: { type: 'i' | 'a'; object: string }
++  insertedText?: string
++  replaceChar?: string
++}
++
++export interface VimState {
++  mode: Mode
++  count: number | null
++  operator: 'd' | 'y' | 'c' | null
++  findPending: boolean
++  findMotion: 'f' | 'F' | 't' | 'T' | null
++  lastFindMotion: 'f' | 'F' | 't' | 'T' | null
++  lastFindChar: string | null
++  ggPending: boolean
++  visualAnchor: number | null
++  visualHead: number | null
++  register: Register
++  goalColumn: number | null
++  // Marks
++  marks: Record<string, number>
++  markPending: boolean
++  gotoMarkPending: boolean
++  // Search
++  searchTerm: string
++  searchWholeWord: boolean
++  searchActive: boolean
++  searchQuery: string
++  searchHighlightsVisible: boolean
++  // Repeat
++  lastAction: RepeatableAction | null
++  insertTextBuffer: string
++  isTrackingInsert: boolean
++  replacePendingCount: number | null
++  // Indent pending
++  shiftRightPending: boolean
++  shiftLeftPending: boolean
++  // Center cursor pending
++  zzPending: boolean
++  // Status message (for status line display)
++  statusMessage: string
++}
++
++export interface VimEditorCommands {
++  undo(): boolean
++  redo(): boolean
++  indent?(): boolean
++  outdent?(): boolean
++}
++
++export function defaultVimState(): VimState {
++  return {
++    mode: 'normal',
++    count: null,
++    operator: null,
++    findPending: false,
++    findMotion: null,
++    lastFindMotion: null,
++    lastFindChar: null,
++    ggPending: false,
++    visualAnchor: null,
++    visualHead: null,
++    register: { text: '', linewise: false, content: null },
++    goalColumn: null,
++    marks: {},
++    markPending: false,
++    gotoMarkPending: false,
++    searchTerm: '',
++    searchWholeWord: false,
++    searchActive: false,
++    searchQuery: '',
++    searchHighlightsVisible: false,
++    lastAction: null,
++    insertTextBuffer: '',
++    isTrackingInsert: false,
++    replacePendingCount: null,
++    shiftRightPending: false,
++    shiftLeftPending: false,
++    zzPending: false,
++    statusMessage: '',
++  }
++}
+diff --git a/apps/web/src/vim/vendor/utils.ts b/apps/web/src/vim/vendor/utils.ts
+new file mode 100644
+index 00000000..d88a2ddf
+--- /dev/null
++++ b/apps/web/src/vim/vendor/utils.ts
+@@ -0,0 +1,259 @@
++// @ts-nocheck -- vendored vim-prosemirror predates this repo's strict index checks; see README.md.
++import { EditorState } from '@tiptap/pm/state'
++
++/**
++ * Get the start position of the current paragraph/line (inside the text node).
++ */
++export function lineStart(state: EditorState): number {
++  const { $head } = state.selection
++  return $head.start($head.depth)
++}
++
++/**
++ * Get the end position of the current paragraph/line (inside the text node).
++ */
++export function lineEnd(state: EditorState): number {
++  const { $head } = state.selection
++  return $head.end($head.depth)
++}
++
++/**
++ * Get line start/end for an arbitrary position.
++ */
++export function lineStartAt(state: EditorState, pos: number): number {
++  const $pos = state.doc.resolve(pos)
++  if ($pos.depth === 0) return pos
++  return $pos.start($pos.depth)
++}
++
++export function lineEndAt(state: EditorState, pos: number): number {
++  const $pos = state.doc.resolve(pos)
++  if ($pos.depth === 0) return pos
++  return $pos.end($pos.depth)
++}
++
++/**
++ * Get the text content of the current line/paragraph.
++ */
++export function lineText(state: EditorState): string {
++  const start = lineStart(state)
++  const end = lineEnd(state)
++  return state.doc.textBetween(start, end, '\n', '\n')
++}
++
++/**
++ * Get the cursor offset within its current paragraph.
++ */
++export function cursorOffsetInLine(state: EditorState): number {
++  const { $head } = state.selection
++  return $head.pos - $head.start($head.depth)
++}
++
++/**
++ * Check if a character is a word character (\w).
++ */
++export function isWordChar(ch: string): boolean {
++  return /\w/.test(ch)
++}
++
++/**
++ * Check if a character is whitespace.
++ */
++export function isWhitespace(ch: string): boolean {
++  return /\s/.test(ch)
++}
++
++/**
++ * Get the first non-blank character position on the current line.
++ */
++export function firstNonBlank(state: EditorState): number {
++  const start = lineStart(state)
++  const text = lineText(state)
++  for (let i = 0; i < text.length; i++) {
++    if (!/\s/.test(text[i])) {
++      return start + i
++    }
++  }
++  return start
++}
++
++/**
++ * Clamp a position within the document.
++ */
++export function clampPos(state: EditorState, pos: number): number {
++  return Math.max(0, Math.min(pos, state.doc.content.size))
++}
++
++/**
++ * Get character at a given document position (returns empty string if out of bounds).
++ */
++export function charAt(state: EditorState, pos: number): string {
++  if (pos < 0 || pos >= state.doc.content.size) return ''
++  try {
++    return state.doc.textBetween(pos, pos + 1, '\n', '\n')
++  } catch {
++    return ''
++  }
++}
++
++/**
++ * Find the paragraph node boundaries that contain the given position.
++ * Returns [nodeStart, nodeEnd] where nodeStart is the position before the node
++ * and nodeEnd is the position after the node (including the node itself).
++ */
++export function paragraphBounds(
++  state: EditorState,
++  pos: number,
++): { from: number; to: number } {
++  let $pos = state.doc.resolve(pos)
++  if ($pos.depth === 0) {
++    // At document root (between nodes), resolve into nearest textblock
++    if (pos < state.doc.content.size) {
++      $pos = state.doc.resolve(pos + 1)
++    } else if (pos > 0) {
++      $pos = state.doc.resolve(pos - 1)
++    } else {
++      return { from: 0, to: state.doc.content.size }
++    }
++  }
++  const depth = $pos.depth
++  const start = $pos.before(depth)
++  const end = $pos.after(depth)
++  return { from: start, to: end }
++}
++
++/**
++ * Get the word under cursor at the given position.
++ */
++export function wordUnderCursor(
++  state: EditorState,
++  pos: number,
++): string | null {
++  const $pos = state.doc.resolve(pos)
++  if ($pos.depth === 0) return null
++  const lineS = $pos.start($pos.depth)
++  const lineE = $pos.end($pos.depth)
++
++  const ch = charAt(state, pos)
++  if (!ch || !isWordChar(ch)) return null
++
++  let from = pos
++  let to = pos
++  while (from > lineS && isWordChar(charAt(state, from - 1))) from--
++  while (to < lineE && isWordChar(charAt(state, to))) to++
++
++  if (from === to) return null
++  return state.doc.textBetween(from, to)
++}
++
++/**
++ * Find all positions of a search term in the document.
++ */
++export function findAllMatches(
++  state: EditorState,
++  term: string,
++  wholeWord: boolean = false,
++): number[] {
++  if (!term) return []
++  const positions: number[] = []
++  const searchTerm = term.toLocaleLowerCase()
++
++  state.doc.descendants((node, pos) => {
++    if (node.isText && node.text) {
++      const text = node.text
++      const textForSearch = text.toLocaleLowerCase()
++      let idx = 0
++      while (true) {
++        const found = textForSearch.indexOf(searchTerm, idx)
++        if (found === -1) break
++        if (wholeWord) {
++          const before = found > 0 ? text[found - 1] : ''
++          const after =
++            found + term.length < text.length
++              ? text[found + term.length]
++              : ''
++          if ((before && isWordChar(before)) || (after && isWordChar(after))) {
++            idx = found + 1
++            continue
++          }
++        }
++        positions.push(pos + found)
++        idx = found + 1
++      }
++    }
++  })
++
++  return positions.sort((a, b) => a - b)
++}
++
++/**
++ * Find the next match position after fromPos, wrapping around.
++ */
++export function findNextMatch(
++  state: EditorState,
++  term: string,
++  fromPos: number,
++  wholeWord: boolean = false,
++): number | null {
++  const matches = findAllMatches(state, term, wholeWord)
++  if (matches.length === 0) return null
++  for (const pos of matches) {
++    if (pos > fromPos) return pos
++  }
++  return matches[0] // wrap around
++}
++
++/**
++ * Find the previous match position before fromPos, wrapping around.
++ */
++export function findPrevMatch(
++  state: EditorState,
++  term: string,
++  fromPos: number,
++  wholeWord: boolean = false,
++): number | null {
++  const matches = findAllMatches(state, term, wholeWord)
++  if (matches.length === 0) return null
++  for (let i = matches.length - 1; i >= 0; i--) {
++    if (matches[i] < fromPos) return matches[i]
++  }
++  return matches[matches.length - 1] // wrap around
++}
++
++/**
++ * Find the "line-level" node boundaries for linewise operations (dd, yy, V, etc.).
++ * For text inside a list item with a single child, returns the list item bounds.
++ * Otherwise returns the textblock bounds (same as paragraphBounds).
++ */
++export function lineBounds(
++  state: EditorState,
++  pos: number,
++): { from: number; to: number } {
++  let $pos = state.doc.resolve(pos)
++  if ($pos.depth === 0) {
++    if (pos < state.doc.content.size) {
++      $pos = state.doc.resolve(pos + 1)
++    } else if (pos > 0) {
++      $pos = state.doc.resolve(pos - 1)
++    } else {
++      return { from: 0, to: state.doc.content.size }
++    }
++  }
++
++  let depth = $pos.depth
++
++  // Walk up through ancestors looking for a list item
++  for (let d = $pos.depth - 1; d >= 1; d--) {
++    const node = $pos.node(d)
++    const name = node.type.name
++    if (name === 'listItem' || name === 'list_item') {
++      // Use list item bounds if it has only one child (the common case)
++      if (node.childCount === 1) {
++        depth = d
++      }
++      break
++    }
++  }
++
++  return { from: $pos.before(depth), to: $pos.after(depth) }
++}
+diff --git a/apps/web/src/vim/vendor/vim-mode.css b/apps/web/src/vim/vendor/vim-mode.css
+new file mode 100644
+index 00000000..e0db6ac9
+--- /dev/null
++++ b/apps/web/src/vim/vendor/vim-mode.css
+@@ -0,0 +1,76 @@
++/* Vim mode visual indicators. t3-nvim: colors come from the app theme. */
++
++/* Hide native caret in non-insert modes */
++.vim-mode-normal,
++.vim-mode-visual,
++.vim-mode-visual-line {
++  caret-color: transparent;
++}
++
++/* Block cursor (character under cursor in normal/visual modes) */
++.vim-block-cursor {
++  background: var(--vim-cursor-background, var(--foreground));
++  color: var(--vim-cursor-foreground, var(--background));
++  border-radius: 1px;
++}
++
++/* Block cursor at end of line (widget) */
++.vim-block-cursor-eol {
++  background: var(--vim-cursor-background, var(--foreground));
++  border-radius: 1px;
++}
++
++/* Visual selection highlight */
++.vim-visual-selection,
++.vim-visual-selection-line {
++  background: var(--vim-visual-background, color-mix(in srgb, var(--ring) 35%, transparent));
++}
++
++/* Suppress native selection in visual modes (we use decorations instead) */
++.vim-mode-visual ::selection,
++.vim-mode-visual-line ::selection {
++  background: transparent;
++}
++
++/* Search bar */
++.vim-search-bar {
++  display: flex;
++  align-items: center;
++  padding: 4px 8px;
++  background: var(--muted);
++  border-top: 1px solid var(--border);
++  color: var(--foreground);
++  font-family: var(--font-mono);
++  font-size: var(--font-size-code, 13px);
++  min-height: 28px;
++}
++
++.vim-search-prefix {
++  color: var(--muted-foreground);
++  margin-right: 2px;
++}
++
++.vim-search-input {
++  white-space: pre;
++}
++
++.vim-search-cursor {
++  animation: vim-cursor-blink 1s step-end infinite;
++}
++
++@keyframes vim-cursor-blink {
++  50% {
++    opacity: 0;
++  }
++}
++
++/* Search match highlights */
++.vim-search-match {
++  background: var(--vim-search-background, color-mix(in srgb, var(--warning) 35%, transparent));
++  border-radius: 1px;
++}
++
++.vim-search-match-current {
++  background: var(--vim-search-current-background, color-mix(in srgb, var(--warning) 60%, transparent));
++  border-radius: 1px;
++}
+diff --git a/apps/web/src/vim/vendor/visual.ts b/apps/web/src/vim/vendor/visual.ts
+new file mode 100644
+index 00000000..0dbda632
+--- /dev/null
++++ b/apps/web/src/vim/vendor/visual.ts
+@@ -0,0 +1,73 @@
++// @ts-nocheck -- vendored vim-prosemirror predates this repo's strict index checks; see README.md.
++import { EditorState, Transaction, TextSelection } from '@tiptap/pm/state'
++import { VimState } from './types'
++import { lineBounds } from './utils'
++
++/**
++ * Update the visual selection based on anchor and new head position.
++ */
++export function updateVisualSelection(
++  state: EditorState,
++  tr: Transaction,
++  vimState: VimState,
++  newHead: number,
++): Transaction {
++  if (vimState.visualAnchor === null) return tr
++
++  const anchor = vimState.visualAnchor
++  const head = newHead
++
++  if (vimState.mode === 'visual') {
++    // Characterwise visual: select from anchor to head
++    // In vim, visual selection is inclusive. We extend head by 1 when head >= anchor
++    let selFrom: number, selTo: number
++    if (head >= anchor) {
++      selFrom = anchor
++      selTo = Math.min(head + 1, state.doc.content.size)
++    } else {
++      selFrom = head
++      selTo = Math.min(anchor + 1, state.doc.content.size)
++    }
++
++    try {
++      tr.setSelection(TextSelection.create(tr.doc, selFrom, selTo))
++    } catch {
++      // leave as-is
++    }
++  } else if (vimState.mode === 'visual-line') {
++    // Linewise visual: select full lines from anchor to head
++    const anchorBounds = lineBounds(state, anchor)
++    const headBounds = lineBounds(state, newHead)
++
++    const from = Math.min(anchorBounds.from, headBounds.from)
++    const to = Math.max(anchorBounds.to, headBounds.to)
++
++    try {
++      tr.setSelection(TextSelection.create(tr.doc, from, to))
++    } catch {
++      // leave as-is
++    }
++  }
++
++  tr.scrollIntoView()
++  return tr
++}
++
++/**
++ * Get the effective selection range for visual mode operations (y, d, c, x).
++ * Returns the from/to positions and whether it's a linewise operation.
++ */
++export function getVisualRange(
++  state: EditorState,
++  vimState: VimState,
++): { from: number; to: number; linewise: boolean } | null {
++  if (vimState.visualAnchor === null) return null
++
++  const { from, to } = state.selection
++
++  if (vimState.mode === 'visual-line') {
++    return { from, to, linewise: true }
++  }
++
++  return { from, to, linewise: false }
++}
+diff --git a/vite.config.ts b/vite.config.ts
+index 5d71cb7a..3c4b2a33 100644
+--- a/vite.config.ts
++++ b/vite.config.ts
+@@ -353,6 +353,8 @@ export default defineConfig({
+     ignorePatterns: [
+       ".repos/**",
+       "infra/task-cache/vendor/**",
++      // Vendored vim-prosemirror keeps its upstream style; see its README.
++      "apps/web/src/vim/vendor/**",
+       // Macroscope requires one glob per line; Markdown formatting corrupts it.
+       ".macroscope/ignore.md",
+       ".alchemy",
+@@ -391,6 +393,7 @@ export default defineConfig({
+       ".repos",
+       ".repos/**",
+       "infra/task-cache/vendor/**",
++      "apps/web/src/vim/vendor/**",
+       "dist",
+       "dist-electron",
+       "node_modules",

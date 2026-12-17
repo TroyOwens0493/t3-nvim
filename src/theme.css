@@ -119,7 +119,9 @@ textarea {
 
 /* ---- Statusline -------------------------------------------------------- *
  * The chat header becomes the statusline (StatusLine colors), with a mode
- * block on the left: NORMAL, or INSERT while the composer has focus.      */
+ * block on the left. With the t3code-nvim frontend it shows the focused
+ * composer's vim mode (data-vim-mode). With T3's bundled frontend, which has
+ * no vim mode, it shows INSERT while the composer has focus.               */
 
 html[data-theme-id] [data-chat-header] {
   background-color: var(--tn-statusline-bg) !important;
@@ -141,9 +143,32 @@ html[data-theme-id] [data-chat-header]::before {
   letter-spacing: 0.04em;
   line-height: 1.5;
 }
-html[data-theme-id]:has([data-chat-composer-form]:focus-within) [data-chat-header]::before {
+html[data-theme-id]:not(:has([data-vim-mode])):has([data-chat-composer-form]:focus-within) [data-chat-header]::before,
+html[data-theme-id]:has([data-vim-mode="insert"]:focus) [data-chat-header]::before {
   content: "INSERT";
   background: var(--tn-green);
+}
+html[data-theme-id]:has([data-vim-mode="visual"]:focus) [data-chat-header]::before {
+  content: "VISUAL";
+  background: var(--tn-magenta);
+}
+html[data-theme-id]:has([data-vim-mode="visual-line"]:focus) [data-chat-header]::before {
+  content: "V-LINE";
+  background: var(--tn-magenta);
+}
+html[data-theme-id]:has([data-vim-mode="replace"]:focus) [data-chat-header]::before {
+  content: "REPLACE";
+  background: var(--tn-red);
+}
+
+/* The composer's vim cursor, visual selection and search matches (Cursor,
+   Visual, Search and IncSearch). The frontend reads these variables. */
+:root {
+  --vim-cursor-background: var(--tn-fg);
+  --vim-cursor-foreground: var(--tn-bg);
+  --vim-visual-background: var(--tn-visual-bg);
+  --vim-search-background: var(--tn-search-bg);
+  --vim-search-current-background: var(--tn-incsearch-bg);
 }
 
 /* ---- Code blocks ------------------------------------------------------- *

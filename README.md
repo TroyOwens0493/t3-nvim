@@ -1,8 +1,10 @@
 # t3-nvim
 
-A T3 Code theme that looks like my nvim setup: tokyonight moon (the default
+T3 Code set up like my nvim: a theme with tokyonight moon (the default
 style of folke/tokyonight.nvim, which my config loads with no `setup()` call),
-JetBrainsMono Nerd Font everywhere, and a few things from `lua/first/set.lua`.
+JetBrainsMono Nerd Font everywhere, and a few things from `lua/first/set.lua`,
+plus a custom frontend whose composer edits like vim, with my `remap.lua` keymaps.
+See [Vim composer](#vim-composer).
 
 ## What it does
 
@@ -17,7 +19,9 @@ JetBrainsMono Nerd Font everywhere, and a few things from `lua/first/set.lua`.
   tooltips are NormalFloat with a rounded FloatBorder. The composer is a
   telescope prompt: its border turns TelescopePromptBorder orange on focus.
 - **Statusline**: the chat header uses StatusLine colors and shows a mode
-  block, `NORMAL`, or `INSERT` while the composer has focus.
+  block. With the vim composer it shows the composer's mode (`NORMAL`,
+  `INSERT`, `VISUAL`, `V-LINE`, `REPLACE`); with T3's own frontend it shows
+  `INSERT` while the composer has focus.
 - **Code blocks** look like nvim windows: a winbar header, a line-number column
   (LineNr) with a sign column, `colorcolumn=80`, `tabstop=4`, and `nowrap`.
 - **Cursor** (`guicursor=""`): a block caret where Chromium supports
@@ -34,6 +38,10 @@ JetBrainsMono Nerd Font everywhere, and a few things from `lua/first/set.lua`.
 | `dist/tokyonight-moon.theme.json` | The published theme (what T3 Code is using now). |
 | `dist/tokyonight-moon-nvim.t3theme.json` | The same theme plus a syntax palette, for import. See below. |
 | `scripts/install.sh` | Builds and copies the published theme into `~/.t3/userdata/themes/`. |
+| `frontend/T3_VERSION` | The T3 Code release the vim composer is built on. It must match the installed app. |
+| `frontend/patches/` | The vim composer, as commits on top of that release. |
+| `scripts/build-frontend.sh` | Clones T3 Code at `T3_VERSION` into `frontend/t3code` (ignored by git), applies the patches, and builds the web app. |
+| `scripts/export-frontend-patch.sh` | Saves commits made in `frontend/t3code` back to `frontend/patches/`. |
 
 ## Usage
 
@@ -79,3 +87,44 @@ open Settings > Appearance > Add a theme, pick that file, and select
 - The pierre-dark colors in `build.mjs` come from T3 Code 0.1.16. If a T3 update
   changes its default code palette, the remap rules stop matching and code
   blocks fall back to T3's colors. The imported theme isn't affected.
+
+## Vim composer
+
+T3 Code's desktop app can load a custom frontend. This one is T3 Code's own web
+app with vim editing in the composer, kept here as patches on the release in
+`frontend/T3_VERSION` (T3 Code's history is too big to keep in this repo).
+
+- Vim modes, motions, operators, text objects, counts, `.`, `u`/`Ctrl-r` and `/`
+  search, from a vendored copy of [vim-prosemirror](https://github.com/KevinChristian30/vim-prosemirror).
+- My `remap.lua` keymaps that apply to text: leader is Space, `<C-c>`, `J`,
+  `nr`/`pr`, `<C-d>`/`<C-u>` centering, `Q`, visual `J`/`K`, `<leader>y`/`Y`,
+  `<leader>d`, and visual `<leader>p`. Multi-key maps wait 1 s, like `timeoutlen`.
+- Registers work as in my nvim, which doesn't set `clipboard=unnamedplus`:
+  `y`/`d`/`p` use vim's own register, and only `<leader>y` writes the system clipboard.
+- The composer starts in insert mode, and goes back to it after a send. Enter
+  sends in any mode except while typing a `/` search. Escape in normal mode,
+  with nothing to cancel, still stops the agent.
+
+### Set up a machine
+
+```sh
+./scripts/build-frontend.sh
+```
+
+It needs git, and mise or the Node and pnpm versions T3 Code pins. Then, in
+the desktop app, open **View → Use Custom Frontend…** (tap Alt on Linux to show
+the menu), choose the folder it prints (`frontend/t3code/apps/web/dist` in this
+repo), and choose **Trust and Use**. **View → Restore Bundled Frontend** undoes it.
+
+### Change it
+
+Edit and commit in `frontend/t3code`, test there, then run
+`./scripts/export-frontend-patch.sh` and commit the new patches here. The fork's
+tests for the composer are in `apps/web/src/vim/composerVim.browser.test.ts`.
+
+### When T3 Code updates
+
+The frontend must match the installed app's version (**About T3 Code**). In
+`frontend/t3code`, rebase the `t3-nvim` branch onto the new release tag, fix any
+conflicts, run the tests, put the new tag in `frontend/T3_VERSION`, and export
+the patches. On other machines, pull and run `./scripts/build-frontend.sh`.

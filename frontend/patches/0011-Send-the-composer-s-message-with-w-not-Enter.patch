@@ -1,0 +1,523 @@
+From d4672a3fc45c2d15d83236a75563144eda08df81 Mon Sep 17 00:00:00 2001
+From: TroyOwens0493 <147565176+TroyOwens0493@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 16:04:56 -0700
+Subject: [PATCH 11/11] Send the composer's message with :w, not Enter
+
+Enter never sends from the vim composer: in insert mode it adds a line,
+and in normal and visual mode it moves to the next line, as vim's <CR>.
+A : command line opens in normal mode, shown in the statusline; :w sends
+the message as Enter did, and other commands report E492. Explicit send
+commands such as sending and going to the next thread still apply. T3's
+own tests keep sending with Enter through the test setup.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../components/ComposerPromptEditorTiptap.tsx | 23 +++--
+ apps/web/src/components/chat/ChatComposer.tsx | 17 ++++
+ .../src/components/chat/composerCommandKey.ts |  7 +-
+ apps/web/src/vim/composerVim.browser.test.ts  | 65 +++++++++++++-
+ apps/web/src/vim/composerVim.ts               | 87 +++++++++++++++++--
+ .../src/vim/composerVimModes.browser.test.tsx | 37 ++++++--
+ apps/web/test/browserSetup.ts                 |  9 +-
+ 7 files changed, 218 insertions(+), 27 deletions(-)
+
+diff --git a/apps/web/src/components/ComposerPromptEditorTiptap.tsx b/apps/web/src/components/ComposerPromptEditorTiptap.tsx
+index e1e208b9..0c0fa995 100644
+--- a/apps/web/src/components/ComposerPromptEditorTiptap.tsx
++++ b/apps/web/src/components/ComposerPromptEditorTiptap.tsx
+@@ -1,11 +1,13 @@
+ import { useNativeFileDrag } from "../useNativeFileDrag";
+ import {
+   ComposerVimExtension,
++  isVimCommandLineActive,
+   isVimInsertCommand,
+-  isVimSearchActive,
+   runVimInsertCommand,
+   setVimMode,
+-  vimStartMode,
++  setVimWriteHandler,
++  vimComposerSettings,
++  vimTakesEnter,
+ } from "../vim/composerVim";
+ import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
+ import { useAtomValue } from "@effect/atom-react";
+@@ -246,6 +248,8 @@ export interface ComposerPromptEditorProps {
+   onPageScrollKeyUp?: (key: string) => void;
+   onPageScrollRelease?: () => void;
+   onCitationSubmitAndSend?: () => boolean;
++  /** Sends the message for vim's `:w`. */
++  onVimWrite?: (() => void) | undefined;
+   /** Saves unsaved citation text into draftKey's replacedValue when a rewrite or draft switch replaces the document. */
+   onCitationDraftSave?: (replacedValue: string, savedValue: string, draftKey: string) => void;
+   /** Stored draft accessors so citation-comment dictation survives switching threads. */
+@@ -1273,6 +1277,7 @@ function ComposerPromptEditorTiptapInner(
+     onPageScrollKeyUp,
+     onPageScrollRelease,
+     onCitationSubmitAndSend,
++    onVimWrite,
+     onCitationDraftSave,
+     citationVoiceDraft,
+     onPaste,
+@@ -1290,6 +1295,7 @@ function ComposerPromptEditorTiptapInner(
+     onChange,
+     onVisibleSelectionChange,
+     onCommandKeyDown,
++    onVimWrite,
+     isPathQueryActive,
+     importContextFragment,
+   }));
+@@ -1587,8 +1593,10 @@ function ComposerPromptEditorTiptapInner(
+           },
+         },
+         handleKeyDown: (view, event) => {
+-          // A vim `/` search takes every key, so Enter runs the search instead of sending.
+-          if (isVimSearchActive(view.state)) return false;
++          // Vim's `/` search and `:` command line take every key, so Enter runs them, not a send.
++          if (isVimCommandLineActive(view.state)) return false;
++          // Outside insert mode Enter is vim's motion, never a new line or a send.
++          if (event.key === "Enter" && vimTakesEnter(view.state)) return false;
+           // In a right-to-left line the start is on the right.
+           const backArrow = caretLineDirection(view.state) === "rtl" ? "ArrowRight" : "ArrowLeft";
+           const boundary = event.metaKey
+@@ -1950,6 +1958,11 @@ function ComposerPromptEditorTiptapInner(
+     if (editor) return installSteadyIdleCaret(editor);
+   }, [editor]);
+ 
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- gives vim's :w this composer's send, read when :w runs
++  useEffect(() => {
++    if (editor) setVimWriteHandler(editor.view, () => readCallbacks().onVimWrite?.());
++  }, [editor, readCallbacks]);
++
+   const resumeEditingFocusRef = useRef(false);
+   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- preserves native selection focus across temporarily making the editor read-only for dictation
+   useEffect(() => {
+@@ -2084,7 +2097,7 @@ function ComposerPromptEditorTiptapInner(
+     isApplyingControlledUpdateRef.current = true;
+     // Each thread's draft opens in normal mode. Text typed while the composer lacked focus has
+     // already gone in, so the next keys keep typing. Echoes of the user's own edits keep the mode.
+-    if (initialSelection) setVimMode(editor.state, vimStartMode.mode);
++    if (initialSelection) setVimMode(editor.state, vimComposerSettings.startMode);
+     else if (value !== "" && previousSnapshot.value !== value && !isFocused) {
+       setVimMode(editor.state, "insert");
+     }
+diff --git a/apps/web/src/components/chat/ChatComposer.tsx b/apps/web/src/components/chat/ChatComposer.tsx
+index 770e647d..f342b185 100644
+--- a/apps/web/src/components/chat/ChatComposer.tsx
++++ b/apps/web/src/components/chat/ChatComposer.tsx
+@@ -206,6 +206,7 @@ import {
+   type ComposerPromptEditorHandle,
+   ComposerPromptEditorTiptap as ComposerPromptEditor,
+ } from "../ComposerPromptEditorTiptap";
++import { vimComposerSettings } from "../../vim/composerVim";
+ import {
+   ComposerContextActionsContext,
+   composerContextRecordsFromDraft,
+@@ -3020,6 +3021,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+       keybindings,
+       getShortcutContext,
+       sendShortcut: settings.sendShortcut,
++      enterSends: vimComposerSettings.enterSends,
+       composerRichTextEnabled: settings.composerRichTextEnabled,
+       routeKind,
+       phase,
+@@ -3605,6 +3607,20 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+   };
+ 
+   const onComposerCommandKeyStable = useStableCallback(onComposerCommandKey);
++  // Vim's :w sends as Enter would without vim.
++  const sendFromVimStable = useStableCallback(() =>
++    submitComposer(
++      undefined,
++      resolveComposerDispatchMode({
++        running: phase === "running" || phase === "connecting",
++        alternateModifier: false,
++        activeTurnDefault: followUpBehavior,
++        canSteer,
++      }),
++      "foreground",
++      { fromShortcut: true },
++    ),
++  );
+   const isPathQueryActiveStable = useStableCallback(
+     () => resolveActiveComposerTrigger().trigger?.kind === "path",
+   );
+@@ -4794,6 +4810,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+                       className={cn(showMobilePendingAnswerActions && "max-sm:pb-12")}
+                       onChange={onPromptChangeStable}
+                       onCommandKeyDown={onComposerCommandKeyStable}
++                      onVimWrite={sendFromVimStable}
+                       onPageScrollKeyDown={onPageScrollKeyDown}
+                       onPageScrollKeyUp={onPageScrollKeyUp}
+                       onPageScrollRelease={onPageScrollRelease}
+diff --git a/apps/web/src/components/chat/composerCommandKey.ts b/apps/web/src/components/chat/composerCommandKey.ts
+index df01f11a..36e65935 100644
+--- a/apps/web/src/components/chat/composerCommandKey.ts
++++ b/apps/web/src/components/chat/composerCommandKey.ts
+@@ -37,6 +37,8 @@ export function composerCommandKeyHandler(input: {
+   readonly keybindings: ChatComposerProps["keybindings"];
+   readonly getShortcutContext: ChatComposerProps["getShortcutContext"];
+   readonly sendShortcut: ChatComposerProps["settings"]["sendShortcut"];
++  /** t3-nvim: false when Enter (with or without Mod) types instead of sending; vim's `:w` sends. */
++  readonly enterSends?: boolean;
+   readonly composerRichTextEnabled: ChatComposerProps["settings"]["composerRichTextEnabled"];
+   readonly routeKind: ChatComposerProps["routeKind"];
+   readonly phase: ChatComposerProps["phase"];
+@@ -95,6 +97,7 @@ export function composerCommandKeyHandler(input: {
+     keybindings,
+     getShortcutContext,
+     sendShortcut,
++    enterSends = true,
+     composerRichTextEnabled,
+     routeKind,
+     phase,
+@@ -229,7 +232,7 @@ export function composerCommandKeyHandler(input: {
+   };
+ 
+   const onComposerCommandKey = (key: string, event: KeyboardEvent, isTaskItem = false) => {
+-    const submissionIntent = composerSubmissionIntentForKey({
++    const keyIntent = composerSubmissionIntentForKey({
+       event,
+       keybindings,
+       context: () => getShortcutContext(event.target),
+@@ -239,6 +242,8 @@ export function composerCommandKeyHandler(input: {
+       sendShortcut,
+       prompt: promptRef.current,
+     });
++    // Explicit send commands (send and go to the next thread, and so on) still apply.
++    const submissionIntent = keyIntent === "foreground" && !enterSends ? null : keyIntent;
+     if (key === "Tab" && event.shiftKey && submissionIntent === null) {
+       return applyListEdit(event, listOutdentForTab);
+     }
+diff --git a/apps/web/src/vim/composerVim.browser.test.ts b/apps/web/src/vim/composerVim.browser.test.ts
+index 5fe17c03..9388bd9d 100644
+--- a/apps/web/src/vim/composerVim.browser.test.ts
++++ b/apps/web/src/vim/composerVim.browser.test.ts
+@@ -6,12 +6,18 @@ import { describe, expect, it, vi } from "vite-plus/test";
+ 
+ import { act, fakeTimers, render } from "../../test/render";
+ import { buildDocJson, ComposerListExtensions } from "../composer-rich-text-doc";
+-import { ComposerVimExtension, setVimMode, vimStartMode } from "./composerVim";
++import {
++  ComposerVimExtension,
++  setVimMode,
++  setVimWriteHandler,
++  vimComposerSettings,
++} from "./composerVim";
+ import { VimStatusLine } from "./VimStatusLine";
+ import { readVimStatus } from "./vimStatus";
+ 
+-// The test setup starts composers in insert mode for T3's typing tests; vim starts in normal.
+-vimStartMode.mode = "normal";
++// The test setup gives T3's typing tests T3's behavior; these tests use vim's defaults.
++vimComposerSettings.startMode = "normal";
++vimComposerSettings.enterSends = false;
+ 
+ // ProseMirror's DOM observer can flush on a timer after a test ends, which
+ // throws once its DOM is gone, so every editor is acquired with `using`.
+@@ -326,6 +332,59 @@ describe("line numbers, as set number relativenumber", () => {
+   });
+ });
+ 
++describe("the : command line", () => {
++  it("sends the message with :w<CR>", () => {
++    using editor = makeEditor("hello");
++    editor.view.focus();
++    const write = vi.fn();
++    setVimWriteHandler(editor.view, write);
++    press(editor, ":");
++    expect(readVimStatus()?.message).toBe(":");
++    press(editor, "w");
++    expect(readVimStatus()?.message).toBe(":w");
++    press(editor, "<CR>");
++    expect(write).toHaveBeenCalledTimes(1);
++    expect(readVimStatus()?.message).toBe("");
++    expect(text(editor)).toBe("hello");
++    expect(mode(editor)).toBe("normal");
++  });
++
++  it("reports other commands as nvim does, without sending", () => {
++    using editor = makeEditor("hello");
++    editor.view.focus();
++    const write = vi.fn();
++    setVimWriteHandler(editor.view, write);
++    press(editor, ":q<CR>");
++    expect(write).not.toHaveBeenCalled();
++    expect(readVimStatus()?.message).toBe("E492: Not an editor command: q");
++  });
++
++  it("closes on Escape, and on Backspace past the colon", () => {
++    using editor = makeEditor("hello");
++    editor.view.focus();
++    const write = vi.fn();
++    setVimWriteHandler(editor.view, write);
++    press(editor, ":w<Esc>");
++    expect(readVimStatus()?.message).toBe("");
++    press(editor, ":<BS>");
++    expect(readVimStatus()?.message).toBe("");
++    // With the line closed, these are normal-mode keys again: x deletes the h.
++    press(editor, "x<CR>");
++    expect(write).not.toHaveBeenCalled();
++    expect(text(editor)).toBe("ello");
++  });
++
++  it("makes Enter in normal mode go down a line without editing", () => {
++    using editor = makeEditor("one\ntwo");
++    caretAt(editor, "one");
++    const [enter] = press(editor, "<CR>");
++    expect(enter!.defaultPrevented).toBe(true);
++    expect(text(editor)).toBe("one\ntwo");
++    const head = editor.state.selection.head;
++    expect(editor.state.doc.textBetween(head, head + 3)).toBe("two");
++  });
++});
++
+ describe("statusline", () => {
+   it("reports the mode, ruler and keys still being typed", () => {
+     using editor = makeEditor("one two\nthree");
+diff --git a/apps/web/src/vim/composerVim.ts b/apps/web/src/vim/composerVim.ts
+index 73b819c0..c642c5b3 100644
+--- a/apps/web/src/vim/composerVim.ts
++++ b/apps/web/src/vim/composerVim.ts
+@@ -25,10 +25,24 @@ import "./vendor/vim-mode.css";
+ import "./composerVim.css";
+ 
+ /**
+- * The mode each composer and each thread's draft starts in: normal, as in nvim. T3's own composer
+- * tests type straight away, so their setup starts in insert mode.
++ * `startMode`: the mode each composer and each thread's draft starts in, normal as in nvim.
++ * `enterSends`: whether Enter sends the message, as without vim; here only `:w` does. T3's own
++ * composer tests type straight away and send with Enter, so their setup restores both.
+  */
+-export const vimStartMode: { mode: "normal" | "insert" } = { mode: "normal" };
++export const vimComposerSettings: { startMode: "normal" | "insert"; enterSends: boolean } = {
++  startMode: "normal",
++  enterSends: false,
++};
++
++/** The `:` command line being typed, per editor; absent when it is closed. */
++const commandLineByVim = new WeakMap<VimState, string>();
++
++/** What `:w` runs for each composer: sending its message. */
++const writeHandlers = new WeakMap<EditorView, () => void>();
++
++export function setVimWriteHandler(view: EditorView, write: () => void): void {
++  writeHandlers.set(view, write);
++}
+ 
+ /** `vim.g.mapleader = " "` */
+ const LEADER = " ";
+@@ -365,6 +379,10 @@ function createMappingHandler() {
+     };
+ 
+     if (event.isComposing || event.keyCode === 229) return false;
++    if (commandLineByVim.has(vim)) {
++      typeIntoCommandLine(view, vim, event);
++      return true;
++    }
+     if (
+       vim.mode === "insert" &&
+       event.ctrlKey &&
+@@ -411,6 +429,17 @@ function createMappingHandler() {
+       return finish(next(event));
+     }
+     if (!idle) return finish(next(event));
++    if (event.key === ":" && vim.mode === "normal" && pending.keys.length === 0) {
++      vim.count = null;
++      commandLineByVim.set(vim, "");
++      return true;
++    }
++    // Enter moves to the next line's first character, as vim's <CR> does.
++    if (event.key === "Enter" && !event.shiftKey) {
++      replayPending();
++      feed("+");
++      return finish(true);
++    }
+     // Backspace moves left in normal and visual mode, as in vim, instead of deleting.
+     if (event.key === "Backspace") {
+       replayPending();
+@@ -476,9 +505,46 @@ export function runVimInsertCommand(view: EditorView, key: string): boolean {
+   return true;
+ }
+ 
+-/** True while a `/` search is typed, when every key, Enter included, belongs to vim. */
+-export function isVimSearchActive(state: EditorState): boolean {
+-  return vimPluginKey.getState(state)?.searchActive === true;
++/** True while a `/` search or a `:` command is typed, when every key, Enter included, is vim's. */
++export function isVimCommandLineActive(state: EditorState): boolean {
++  const vim = vimPluginKey.getState(state);
++  return vim !== undefined && (vim.searchActive || commandLineByVim.has(vim));
++}
++
++/** Outside insert and replace mode, Enter is vim's motion: never a new line or a send. */
++export function vimTakesEnter(state: EditorState): boolean {
++  const mode = vimPluginKey.getState(state)?.mode;
++  return mode === "normal" || mode === "visual" || mode === "visual-line";
++}
++
++/** Runs a `:` command. `:w` sends the message; there is nothing else to write. */
++function runExCommand(view: EditorView, vim: VimState, command: string) {
++  const name = command.trim();
++  if (name === "") return;
++  if (name === "w") {
++    vim.statusMessage = "";
++    writeHandlers.get(view)?.();
++    return;
++  }
++  vim.statusMessage = `E492: Not an editor command: ${name}`;
++}
++
++/** Keys typed into the open `:` command line; Enter runs it, Escape or Ctrl-c closes it. */
++function typeIntoCommandLine(view: EditorView, vim: VimState, event: KeyboardEvent) {
++  const line = commandLineByVim.get(vim) ?? "";
++  if (MODIFIER_KEYS.has(event.key)) return;
++  if (event.key === "Escape" || (event.ctrlKey && event.key.toLowerCase() === "c")) {
++    commandLineByVim.delete(vim);
++  } else if (event.key === "Enter") {
++    commandLineByVim.delete(vim);
++    runExCommand(view, vim, line);
++  } else if (event.key === "Backspace") {
++    // Backspacing past the colon closes the line, as in nvim.
++    if (line === "") commandLineByVim.delete(vim);
++    else commandLineByVim.set(vim, line.slice(0, -1));
++  } else if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
++    commandLineByVim.set(vim, line + event.key);
++  }
+ }
+ 
+ /** Puts the composer in `mode`, dropping any pending vim keys and selection. */
+@@ -486,6 +552,7 @@ export function setVimMode(state: EditorState, mode: "normal" | "insert"): void
+   const vim = vimPluginKey.getState(state);
+   if (!vim) return;
+   takePendingKeys(vim);
++  commandLineByVim.delete(vim);
+   setRegisterTarget("unnamed");
+   registerHeld = false;
+   vim.mode = mode;
+@@ -551,7 +618,11 @@ function refreshVimStatus(view: EditorView) {
+     ruler: `${line},${empty ? "0-1" : displayColumn(view, head)}`,
+     position: scrollPosition(view.dom),
+     showcmd: `${vim.count ?? ""}${vim.ggPending ? "g" : ""}${vim.operator ?? ""}${vim.findMotion ?? ""}${pendingKeys}`,
+-    message: vim.searchActive ? `/${vim.searchQuery}` : vim.statusMessage,
++    message: commandLineByVim.has(vim)
++      ? `:${commandLineByVim.get(vim)}`
++      : vim.searchActive
++        ? `/${vim.searchQuery}`
++        : vim.statusMessage,
+   });
+ }
+ 
+@@ -598,7 +669,7 @@ export const ComposerVimExtension = Extension.create({
+           outdent: () => tryCommand(() => editor.commands.liftListItem("listItem")),
+         },
+         {
+-          initialMode: vimStartMode.mode,
++          initialMode: vimComposerSettings.startMode,
+           handleKeyDown: (view, event, vim, next) => {
+             const handled = handleVimKeyDown(view, event, vim, next);
+             // Pending keys and counts change without a transaction, so showcmd updates here.
+diff --git a/apps/web/src/vim/composerVimModes.browser.test.tsx b/apps/web/src/vim/composerVimModes.browser.test.tsx
+index a2adba02..22137346 100644
+--- a/apps/web/src/vim/composerVimModes.browser.test.tsx
++++ b/apps/web/src/vim/composerVimModes.browser.test.tsx
+@@ -9,10 +9,11 @@ import {
+   ComposerPromptEditorTiptap as ComposerPromptEditor,
+   type ComposerPromptEditorHandle,
+ } from "../components/ComposerPromptEditorTiptap";
+-import { vimStartMode } from "./composerVim";
++import { vimComposerSettings } from "./composerVim";
+ 
+-// The test setup starts composers in insert mode for T3's typing tests; vim starts in normal.
+-vimStartMode.mode = "normal";
++// The test setup gives T3's typing tests T3's behavior; these tests use vim's defaults.
++vimComposerSettings.startMode = "normal";
++vimComposerSettings.enterSends = false;
+ 
+ /** The composer as a thread shows it; the test plays the draft store by passing new props. */
+ function composer(
+@@ -20,6 +21,7 @@ function composer(
+   value: string,
+   placeholder = "",
+   editorRef = createRef<ComposerPromptEditorHandle>(),
++  onVimWrite?: () => void,
+ ) {
+   return (
+     <ComposerPromptEditor
+@@ -35,13 +37,14 @@ function composer(
+       onChange={() => {}}
+       onPaste={() => {}}
+       onCommandKeyDown={() => false}
++      onVimWrite={onVimWrite}
+     />
+   );
+ }
+ 
+-async function mount(draftKey: string, value: string, placeholder = "") {
++async function mount(draftKey: string, value: string, placeholder = "", onVimWrite?: () => void) {
+   const handle = createRef<ComposerPromptEditorHandle>();
+-  const screen = await render(composer(draftKey, value, placeholder, handle));
++  const screen = await render(composer(draftKey, value, placeholder, handle, onVimWrite));
+   const editor = screen.container.querySelector<HTMLElement & { editor: Editor }>(".tiptap")!;
+   return Object.assign(screen, {
+     handle,
+@@ -50,7 +53,9 @@ async function mount(draftKey: string, value: string, placeholder = "") {
+     text: () => editor.editor.getText({ blockSeparator: "\n" }),
+     focus: () => userEvent.click(editor),
+     update: (nextDraftKey: string, nextValue: string) =>
+-      act(() => screen.rerender(composer(nextDraftKey, nextValue, placeholder, handle))),
++      act(() =>
++        screen.rerender(composer(nextDraftKey, nextValue, placeholder, handle, onVimWrite)),
++      ),
+   });
+ }
+ 
+@@ -159,3 +164,23 @@ describe("insert commands typed while the composer lacks focus", () => {
+     expect(screen.text()).toBe("hello");
+   });
+ });
++
++describe("sending only with :w", () => {
++  it("adds a line on Enter in insert mode", async () => {
++    const write = vi.fn();
++    await using screen = await mount("thread-a", "", "", write);
++    await screen.focus();
++    await userEvent.keyboard("ione{Enter}two");
++    expect(screen.text()).toBe("one\ntwo");
++    expect(write).not.toHaveBeenCalled();
++  });
++
++  it("sends with :w from normal mode", async () => {
++    const write = vi.fn();
++    await using screen = await mount("thread-a", "hello", "", write);
++    await screen.focus();
++    await userEvent.keyboard(":w{Enter}");
++    expect(write).toHaveBeenCalledTimes(1);
++    expect(screen.text()).toBe("hello");
++  });
++});
+diff --git a/apps/web/test/browserSetup.ts b/apps/web/test/browserSetup.ts
+index 96e589c2..f03ee2a3 100644
+--- a/apps/web/test/browserSetup.ts
++++ b/apps/web/test/browserSetup.ts
+@@ -2,7 +2,7 @@ import { beforeEach } from "vite-plus/test";
+ import { commands } from "vite-plus/test/browser";
+ 
+ import { initializeI18n } from "../src/i18n/initializeI18n";
+-import { vimStartMode } from "../src/vim/composerVim";
++import { vimComposerSettings } from "../src/vim/composerVim";
+ 
+ declare module "vite-plus/test/browser" {
+   interface BrowserCommands {
+@@ -32,9 +32,10 @@ await Promise.all(
+   ),
+ );
+ 
+-// The composer's vim layer starts in normal mode; tests written to type straight into it start
+-// in insert mode. Vim's own tests choose normal mode themselves.
+-vimStartMode.mode = "insert";
++// The composer's vim layer starts in normal mode and sends only with :w. Tests written to type
++// straight into the composer and send with Enter get T3's behavior; vim's own tests choose vim's.
++vimComposerSettings.startMode = "insert";
++vimComposerSettings.enterSends = true;
+ 
+ // Playwright's mouse outlives each test and each file, so whatever the next test mounts
+ // under its last position starts hovered. Registered here rather than in render() so tests

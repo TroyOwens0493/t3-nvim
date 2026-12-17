@@ -108,8 +108,9 @@ app with vim editing in the composer, kept here as patches on the release in
 - The composer starts in normal mode, as does each thread's draft. With focus
   elsewhere in the chat, `i`, `a`, `I`, `A`, `o` and `O` focus the composer in
   insert mode; other keys keep T3's type-anywhere, and motions need focus.
-  Enter sends in any mode except while typing a `/` search. Escape in normal
-  mode, with nothing to cancel, still stops the agent.
+  Escape in normal mode, with nothing to cancel, still stops the agent.
+- Enter never sends: it adds a line in insert mode and moves down a line in
+  normal mode. `:w` sends the message; other `:` commands report E492.
 
 ### Set up a machine
 

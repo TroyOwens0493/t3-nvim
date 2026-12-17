@@ -1,7 +1,7 @@
 From b893ddfa0d580841fcf63b3f7f28ffb9bdefbf6a Mon Sep 17 00:00:00 2001
 From: TroyOwens0493 <147565176+TroyOwens0493@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 15:38:55 -0700
-Subject: [PATCH 09/10] Enter insert mode from anywhere in the chat with vim's
+Subject: [PATCH 09/11] Enter insert mode from anywhere in the chat with vim's
  insert commands
 
 Typed while the composer lacks focus, i, a, I, A, o and O focus it at its

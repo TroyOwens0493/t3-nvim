@@ -1,7 +1,7 @@
 From e0b69c9e0fa8720916ecb251f052aeee34c6c06c Mon Sep 17 00:00:00 2001
 From: TroyOwens0493 <147565176+TroyOwens0493@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 13:59:47 -0700
-Subject: [PATCH 4/8] Show relative line numbers beside the composer
+Subject: [PATCH 4/9] Show relative line numbers beside the composer
 
 Like set number relativenumber: the cursor's line shows its number and
 the others their distance from it, so counts such as 5j land where the

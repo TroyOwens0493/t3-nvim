@@ -105,8 +105,9 @@ app with vim editing in the composer, kept here as patches on the release in
   wrapped lines, in LineNr and CursorLineNr.
 - Registers work as in my nvim, which doesn't set `clipboard=unnamedplus`:
   `y`/`d`/`p` use vim's own register, and only `<leader>y` writes the system clipboard.
-- The composer starts in normal mode, as does each thread's draft. Text typed
-  while the composer lacks focus (T3's type-anywhere) switches to insert mode.
+- The composer starts in normal mode, as does each thread's draft. With focus
+  elsewhere in the chat, `i`, `a`, `I`, `A`, `o` and `O` focus the composer in
+  insert mode; other keys keep T3's type-anywhere, and motions need focus.
   Enter sends in any mode except while typing a `/` search. Escape in normal
   mode, with nothing to cancel, still stops the agent.
 

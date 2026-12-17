@@ -1,0 +1,352 @@
+From 0bfada7904a0c89ca4fa912095ddb1e241ca9b53 Mon Sep 17 00:00:00 2001
+From: TroyOwens0493 <147565176+TroyOwens0493@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 14:50:38 -0700
+Subject: [PATCH 7/7] Start the composer in normal mode, and each thread's
+ draft too
+
+The composer opens in normal mode, as nvim does, and switching threads
+returns to it instead of insert mode. A send no longer changes the mode.
+Text that arrives while the composer lacks focus still switches to
+insert mode, since it has already been typed in. T3's typing tests start
+in insert mode through the test setup.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../components/ComposerPromptEditorTiptap.tsx | 16 ++--
+ apps/web/src/vim/composerVim.browser.test.ts  | 46 ++++++-----
+ apps/web/src/vim/composerVim.ts               | 18 +++--
+ .../src/vim/composerVimModes.browser.test.tsx | 80 +++++++++++++++++++
+ apps/web/test/browserSetup.ts                 |  5 ++
+ 5 files changed, 136 insertions(+), 29 deletions(-)
+ create mode 100644 apps/web/src/vim/composerVimModes.browser.test.tsx
+
+diff --git a/apps/web/src/components/ComposerPromptEditorTiptap.tsx b/apps/web/src/components/ComposerPromptEditorTiptap.tsx
+index 69d4fd62..7bf76d00 100644
+--- a/apps/web/src/components/ComposerPromptEditorTiptap.tsx
++++ b/apps/web/src/components/ComposerPromptEditorTiptap.tsx
+@@ -1,5 +1,10 @@
+ import { useNativeFileDrag } from "../useNativeFileDrag";
+-import { ComposerVimExtension, enterVimInsertMode, isVimSearchActive } from "../vim/composerVim";
++import {
++  ComposerVimExtension,
++  isVimSearchActive,
++  setVimMode,
++  vimStartMode,
++} from "../vim/composerVim";
+ import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
+ import { useAtomValue } from "@effect/atom-react";
+ import { documentChipKindForFileName } from "~/pierre-icons";
+@@ -2073,10 +2078,11 @@ function ComposerPromptEditorTiptapInner(
+     if (!initialSelection && previousSnapshot.value === value && !isFocused) return;
+ 
+     isApplyingControlledUpdateRef.current = true;
+-    // Another thread's draft, a send clearing this one, or text typed while the composer lacked
+-    // focus starts in insert mode, so the next keys type. Echoes of the user's own edits keep the mode.
+-    if (draftChanged || (previousSnapshot.value !== value && (value === "" || !isFocused))) {
+-      enterVimInsertMode(editor.state);
++    // Each thread's draft opens in normal mode. Text typed while the composer lacked focus has
++    // already gone in, so the next keys keep typing. Echoes of the user's own edits keep the mode.
++    if (initialSelection) setVimMode(editor.state, vimStartMode.mode);
++    else if (value !== "" && previousSnapshot.value !== value && !isFocused) {
++      setVimMode(editor.state, "insert");
+     }
+     const pendingCitation =
+       !draftChanged && citationRequestRef.current?.value === value
+diff --git a/apps/web/src/vim/composerVim.browser.test.ts b/apps/web/src/vim/composerVim.browser.test.ts
+index 78f1bbb1..eb6c9c03 100644
+--- a/apps/web/src/vim/composerVim.browser.test.ts
++++ b/apps/web/src/vim/composerVim.browser.test.ts
+@@ -6,10 +6,13 @@ import { describe, expect, it, vi } from "vite-plus/test";
+ 
+ import { act, fakeTimers, render } from "../../test/render";
+ import { buildDocJson, ComposerListExtensions } from "../composer-rich-text-doc";
+-import { ComposerVimExtension, enterVimInsertMode } from "./composerVim";
++import { ComposerVimExtension, setVimMode, vimStartMode } from "./composerVim";
+ import { VimStatusLine } from "./VimStatusLine";
+ import { readVimStatus } from "./vimStatus";
+ 
++// The test setup starts composers in insert mode for T3's typing tests; vim starts in normal.
++vimStartMode.mode = "normal";
++
+ // ProseMirror's DOM observer can flush on a timer after a test ends, which
+ // throws once its DOM is gone, so every editor is acquired with `using`.
+ function makeEditor(value: string): Editor & Disposable {
+@@ -91,8 +94,10 @@ function spyOnClipboard() {
+ }
+ 
+ describe("modes", () => {
+-  it("starts in insert mode, and Escape or Ctrl-c goes to normal mode", () => {
++  it("starts in normal mode; i inserts, and Escape or Ctrl-c returns to normal", () => {
+     using editor = makeEditor("hello");
++    expect(mode(editor)).toBe("normal");
++    press(editor, "i");
+     expect(mode(editor)).toBe("insert");
+     press(editor, "<Esc>");
+     expect(mode(editor)).toBe("normal");
+@@ -102,18 +107,21 @@ describe("modes", () => {
+ 
+   it("leaves Escape to T3 when normal mode has nothing to cancel", () => {
+     using editor = makeEditor("hello");
+-    const [toNormal, idle] = press(editor, "<Esc><Esc>");
++    const [, toNormal, idle] = press(editor, "i<Esc><Esc>");
+     expect(toNormal!.defaultPrevented).toBe(true);
+     expect(idle!.defaultPrevented).toBe(false);
+   });
+ 
+-  it("returns to insert mode when T3 replaces the content", () => {
++  it("sets the mode T3 asks for, dropping a visual selection", () => {
+     using editor = makeEditor("hello");
+-    press(editor, "<Esc>v");
++    press(editor, "v");
+     expect(mode(editor)).toBe("visual");
+-    enterVimInsertMode(editor.state);
++    setVimMode(editor.state, "insert");
+     editor.commands.setContent("");
+     expect(mode(editor)).toBe("insert");
++    setVimMode(editor.state, "normal");
++    editor.commands.setContent("again");
++    expect(mode(editor)).toBe("normal");
+   });
+ 
+   it("drops text that arrives without a keydown outside insert mode", () => {
+@@ -126,10 +134,10 @@ describe("modes", () => {
+           view.state.tr.insertText(text),
+         ),
+       ) === true;
+-    expect(typeText("x")).toBe(false);
+-    press(editor, "<Esc>");
+     expect(typeText("x")).toBe(true);
+-    press(editor, "v");
++    press(editor, "i");
++    expect(typeText("x")).toBe(false);
++    press(editor, "<Esc>v");
+     expect(typeText("x")).toBe(true);
+   });
+ 
+@@ -148,10 +156,9 @@ describe("modes", () => {
+   it("moves left on Backspace in normal mode instead of deleting", () => {
+     using editor = makeEditor("abc");
+     caretAt(editor, "c");
+-    press(editor, "<Esc><BS>");
+-    // Escape steps back onto the b, as vim does, and Backspace moves to the a.
++    press(editor, "<BS>");
+     expect(text(editor)).toBe("abc");
+-    expect(editor.state.selection.head).toBe(1);
++    expect(editor.state.selection.head).toBe(2);
+   });
+ });
+ 
+@@ -165,7 +172,7 @@ describe("insert-mode <C-w>", () => {
+   ])("deletes the word before the cursor in %j", (value, endOf, expected) => {
+     using editor = makeEditor(value);
+     caretAt(editor, endOf, endOf.length);
+-    const [event] = press(editor, "<C-w>");
++    const [, event] = press(editor, "i<C-w>");
+     expect(text(editor)).toBe(expected);
+     expect(event!.defaultPrevented).toBe(true);
+     expect(mode(editor)).toBe("insert");
+@@ -174,14 +181,14 @@ describe("insert-mode <C-w>", () => {
+   it("joins the line above at the start of a line", () => {
+     using editor = makeEditor("one\ntwo");
+     caretAt(editor, "two");
+-    press(editor, "<C-w>");
++    press(editor, "i<C-w>");
+     expect(text(editor)).toBe("onetwo");
+   });
+ 
+   it("deletes word after word", () => {
+     using editor = makeEditor("a quick brown fox");
+     caretAt(editor, "fox", 3);
+-    press(editor, "<C-w><C-w>");
++    press(editor, "i<C-w><C-w>");
+     expect(text(editor)).toBe("a quick ");
+   });
+ 
+@@ -324,11 +331,10 @@ describe("statusline", () => {
+     using editor = makeEditor("one two\nthree");
+     editor.view.focus();
+     caretAt(editor, "two");
+-    press(editor, "<Esc>");
+-    // Escape steps back onto the space, the 4th character of line 1.
++    // The cursor is on the t of "two", the 5th character of line 1.
+     expect(readVimStatus()).toMatchObject({
+       mode: "normal",
+-      ruler: "1,4",
++      ruler: "1,5",
+       position: "All",
+       showcmd: "",
+     });
+@@ -357,6 +363,10 @@ describe("statusline", () => {
+       "showcmd",
+       "ruler",
+     ]);
++    expect(bar.querySelector("[data-vim-statusline-part=mode]")?.textContent).toBe("");
++    await act(async () => {
++      press(editor, "i");
++    });
+     expect(bar.querySelector("[data-vim-statusline-part=mode]")?.textContent).toBe("-- INSERT --");
+     await act(async () => {
+       press(editor, "<Esc> ");
+diff --git a/apps/web/src/vim/composerVim.ts b/apps/web/src/vim/composerVim.ts
+index 5d74bf7a..3ce51310 100644
+--- a/apps/web/src/vim/composerVim.ts
++++ b/apps/web/src/vim/composerVim.ts
+@@ -1,7 +1,7 @@
+ /**
+  * Vim editing for the composer, with the text-editing mappings from ~/.config/nvim/lua/first/remap.lua.
+- * The engine is vendored vim-prosemirror (vendor/README.md). The composer starts in insert mode and
+- * returns to it whenever T3 replaces its content, so a new message can be typed right away.
++ * The engine is vendored vim-prosemirror (vendor/README.md). The composer starts in normal mode, as
++ * nvim does, and returns to it on each thread's draft.
+  */
+ import { Extension } from "@tiptap/core";
+ import { joinBackward } from "@tiptap/pm/commands";
+@@ -24,6 +24,12 @@ import { getVisualRange, updateVisualSelection } from "./vendor/visual";
+ import "./vendor/vim-mode.css";
+ import "./composerVim.css";
+ 
++/**
++ * The mode each composer and each thread's draft starts in: normal, as in nvim. T3's own composer
++ * tests type straight away, so their setup starts in insert mode.
++ */
++export const vimStartMode: { mode: "normal" | "insert" } = { mode: "normal" };
++
+ /** `vim.g.mapleader = " "` */
+ const LEADER = " ";
+ /** nvim's default `timeoutlen`; the config doesn't change it. */
+@@ -455,14 +461,14 @@ export function isVimSearchActive(state: EditorState): boolean {
+   return vimPluginKey.getState(state)?.searchActive === true;
+ }
+ 
+-/** Puts the composer in insert mode, dropping any pending vim keys. */
+-export function enterVimInsertMode(state: EditorState): void {
++/** Puts the composer in `mode`, dropping any pending vim keys and selection. */
++export function setVimMode(state: EditorState, mode: "normal" | "insert"): void {
+   const vim = vimPluginKey.getState(state);
+   if (!vim) return;
+   takePendingKeys(vim);
+   setRegisterTarget("unnamed");
+   registerHeld = false;
+-  vim.mode = "insert";
++  vim.mode = mode;
+   vim.visualAnchor = null;
+   vim.visualHead = null;
+   vim.searchActive = false;
+@@ -572,7 +578,7 @@ export const ComposerVimExtension = Extension.create({
+           outdent: () => tryCommand(() => editor.commands.liftListItem("listItem")),
+         },
+         {
+-          initialMode: "insert",
++          initialMode: vimStartMode.mode,
+           handleKeyDown: (view, event, vim, next) => {
+             const handled = handleVimKeyDown(view, event, vim, next);
+             // Pending keys and counts change without a transaction, so showcmd updates here.
+diff --git a/apps/web/src/vim/composerVimModes.browser.test.tsx b/apps/web/src/vim/composerVimModes.browser.test.tsx
+new file mode 100644
+index 00000000..57ae7854
+--- /dev/null
++++ b/apps/web/src/vim/composerVimModes.browser.test.tsx
+@@ -0,0 +1,80 @@
++import { createRef } from "react";
++import { describe, expect, it } from "vite-plus/test";
++import { userEvent } from "vite-plus/test/browser";
++
++import "~/index.css";
++import { act, render } from "../../test/render";
++import {
++  ComposerPromptEditorTiptap as ComposerPromptEditor,
++  type ComposerPromptEditorHandle,
++} from "../components/ComposerPromptEditorTiptap";
++import { vimStartMode } from "./composerVim";
++
++// The test setup starts composers in insert mode for T3's typing tests; vim starts in normal.
++vimStartMode.mode = "normal";
++
++/** The composer as a thread shows it; the test plays the draft store by passing new props. */
++function composer(draftKey: string, value: string) {
++  return (
++    <ComposerPromptEditor
++      editorRef={createRef<ComposerPromptEditorHandle>()}
++      draftKey={draftKey}
++      value={value}
++      cursor={value.length}
++      richTextEnabled
++      contextRecords={new Map()}
++      skills={[]}
++      disabled={false}
++      placeholder=""
++      onChange={() => {}}
++      onPaste={() => {}}
++      onCommandKeyDown={() => false}
++    />
++  );
++}
++
++async function mount(draftKey: string, value: string) {
++  const screen = await render(composer(draftKey, value));
++  const editor = screen.container.querySelector<HTMLElement>(".tiptap")!;
++  return Object.assign(screen, {
++    mode: () => editor.getAttribute("data-vim-mode"),
++    focus: () => userEvent.click(editor),
++    update: (nextDraftKey: string, nextValue: string) =>
++      act(() => screen.rerender(composer(nextDraftKey, nextValue))),
++  });
++}
++
++describe("the composer's vim mode across drafts", () => {
++  it("opens a thread's draft in normal mode", async () => {
++    await using screen = await mount("thread-a", "a saved draft");
++    expect(screen.mode()).toBe("normal");
++  });
++
++  it("returns to normal mode on switching threads", async () => {
++    await using screen = await mount("thread-a", "first");
++    await screen.focus();
++    await userEvent.keyboard("i");
++    expect(screen.mode()).toBe("insert");
++    await screen.update("thread-b", "second");
++    expect(screen.mode()).toBe("normal");
++  });
++
++  it("keeps typing in insert mode when text arrives while the composer lacks focus", async () => {
++    await using screen = await mount("thread-a", "");
++    expect(screen.mode()).toBe("normal");
++    await screen.update("thread-a", "h");
++    expect(screen.mode()).toBe("insert");
++  });
++
++  it("keeps the mode when a send clears the composer", async () => {
++    await using screen = await mount("thread-a", "");
++    await screen.focus();
++    await userEvent.keyboard("ihello");
++    await screen.update("thread-a", "");
++    expect(screen.mode()).toBe("insert");
++    await userEvent.keyboard("{Escape}");
++    await screen.update("thread-a", "next");
++    await screen.update("thread-a", "");
++    expect(screen.mode()).toBe("normal");
++  });
++});
+diff --git a/apps/web/test/browserSetup.ts b/apps/web/test/browserSetup.ts
+index f6338eb8..96e589c2 100644
+--- a/apps/web/test/browserSetup.ts
++++ b/apps/web/test/browserSetup.ts
+@@ -2,6 +2,7 @@ import { beforeEach } from "vite-plus/test";
+ import { commands } from "vite-plus/test/browser";
+ 
+ import { initializeI18n } from "../src/i18n/initializeI18n";
++import { vimStartMode } from "../src/vim/composerVim";
+ 
+ declare module "vite-plus/test/browser" {
+   interface BrowserCommands {
+@@ -31,6 +32,10 @@ await Promise.all(
+   ),
+ );
+ 
++// The composer's vim layer starts in normal mode; tests written to type straight into it start
++// in insert mode. Vim's own tests choose normal mode themselves.
++vimStartMode.mode = "insert";
++
+ // Playwright's mouse outlives each test and each file, so whatever the next test mounts
+ // under its last position starts hovered. Registered here rather than in render() so tests
+ // that mount without it are covered too. Before each test, not after: a timed-out test keeps

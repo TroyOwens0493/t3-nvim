@@ -1,0 +1,259 @@
+From e0b69c9e0fa8720916ecb251f052aeee34c6c06c Mon Sep 17 00:00:00 2001
+From: TroyOwens0493 <147565176+TroyOwens0493@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 13:59:47 -0700
+Subject: [PATCH 4/4] Show relative line numbers beside the composer
+
+Like set number relativenumber: the cursor's line shows its number and
+the others their distance from it, so counts such as 5j land where the
+numbers say. Wrapped lines are numbered, as j and k move by them.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ apps/web/src/vim/composerLineNumbers.ts      | 118 +++++++++++++++++++
+ apps/web/src/vim/composerVim.browser.test.ts |  43 +++++++
+ apps/web/src/vim/composerVim.css             |  30 +++++
+ apps/web/src/vim/composerVim.ts              |   3 +
+ 4 files changed, 194 insertions(+)
+ create mode 100644 apps/web/src/vim/composerLineNumbers.ts
+ create mode 100644 apps/web/src/vim/composerVim.css
+
+diff --git a/apps/web/src/vim/composerLineNumbers.ts b/apps/web/src/vim/composerLineNumbers.ts
+new file mode 100644
+index 00000000..f9e3adde
+--- /dev/null
++++ b/apps/web/src/vim/composerLineNumbers.ts
+@@ -0,0 +1,118 @@
++import { Plugin } from "@tiptap/pm/state";
++import type { EditorView } from "@tiptap/pm/view";
++
++import { observeResize } from "~/lib/observeResize";
++
++import { vimPluginKey } from "./vendor/state";
++
++interface DisplayLine {
++  readonly top: number;
++  readonly bottom: number;
++}
++
++/** Each displayed line of the document, top to bottom, in viewport coordinates. */
++function measureDisplayLines(view: EditorView): DisplayLine[] {
++  const lines: DisplayLine[] = [];
++  const range = view.dom.ownerDocument.createRange();
++  view.state.doc.descendants((node, pos) => {
++    if (!node.isTextblock) return true;
++    const { node: dom } = view.domAtPos(pos + 1);
++    const content = dom.nodeType === Node.TEXT_NODE ? dom.parentElement : (dom as Element);
++    if (!content) return false;
++    range.selectNodeContents(content);
++    const rects = [...range.getClientRects()].filter((rect) => rect.height > 0);
++    if (rects.length === 0) {
++      const box = content.getBoundingClientRect();
++      lines.push({ top: box.top, bottom: box.bottom });
++      return false;
++    }
++    rects.sort((a, b) => a.top - b.top);
++    let line: { top: number; bottom: number } | null = null;
++    for (const rect of rects) {
++      if (line && rect.top < line.bottom - 1) {
++        line.bottom = Math.max(line.bottom, rect.bottom);
++        continue;
++      }
++      line = { top: rect.top, bottom: rect.bottom };
++      lines.push(line);
++    }
++    return false;
++  });
++  return lines;
++}
++
++/**
++ * `set number relativenumber` for the composer: the cursor's line shows its number and the others
++ * their distance from it. Wrapped lines count, as j and k move by them.
++ */
++export function createLineNumbersPlugin() {
++  return new Plugin({
++    props: {
++      // ProseMirror owns the editor's class attribute; this makes room for the numbers.
++      attributes: { class: "vim-has-line-numbers" },
++    },
++    view(view) {
++      const gutter = view.dom.ownerDocument.createElement("div");
++      gutter.className = "vim-line-numbers";
++      gutter.setAttribute("aria-hidden", "true");
++      // An explicit origin, so the measured gap below is from a known position, not the static one.
++      gutter.style.top = gutter.style.left = "0px";
++      view.dom.parentElement?.append(gutter);
++
++      const render = () => {
++        // A hidden composer has no layout to measure.
++        if (gutter.offsetParent === null || !view.dom.isConnected) return;
++        const editorBox = view.dom.getBoundingClientRect();
++        // Shift by the measured gap, so any containing block lines the column up with the editor.
++        const gutterBox = gutter.getBoundingClientRect();
++        const offset = editorBox.top + view.dom.clientTop;
++        gutter.style.top = `${(Number.parseFloat(gutter.style.top) || 0) + offset - gutterBox.top}px`;
++        gutter.style.left = `${(Number.parseFloat(gutter.style.left) || 0) + editorBox.left - gutterBox.left}px`;
++        gutter.style.height = `${view.dom.clientHeight}px`;
++
++        const vim = vimPluginKey.getState(view.state);
++        const head =
++          vim && (vim.mode === "visual" || vim.mode === "visual-line") && vim.visualHead !== null
++            ? vim.visualHead
++            : view.state.selection.head;
++        let caret: number;
++        try {
++          const coords = view.coordsAtPos(head, 1);
++          caret = (coords.top + coords.bottom) / 2;
++        } catch {
++          caret = editorBox.top;
++        }
++        const lines = measureDisplayLines(view);
++        const current = Math.max(
++          0,
++          lines.findIndex((line) => caret >= line.top && caret < line.bottom),
++        );
++        gutter.replaceChildren(
++          ...lines.map((line, index) => {
++            const number = gutter.ownerDocument.createElement("div");
++            number.className =
++              index === current ? "vim-line-number vim-line-number-current" : "vim-line-number";
++            number.textContent = String(index === current ? index + 1 : Math.abs(index - current));
++            number.style.top = `${line.top - offset}px`;
++            number.style.height = number.style.lineHeight = `${line.bottom - line.top}px`;
++            return number;
++          }),
++        );
++      };
++
++      const onScrollOrResize = () => render();
++      view.dom.addEventListener("scroll", onScrollOrResize, { passive: true });
++      const stopObservingResize = observeResize(view.dom, onScrollOrResize);
++      render();
++
++      return {
++        update: render,
++        destroy() {
++          view.dom.removeEventListener("scroll", onScrollOrResize);
++          stopObservingResize();
++          gutter.remove();
++        },
++      };
++    },
++  });
++}
+diff --git a/apps/web/src/vim/composerVim.browser.test.ts b/apps/web/src/vim/composerVim.browser.test.ts
+index b369080e..77564095 100644
+--- a/apps/web/src/vim/composerVim.browser.test.ts
++++ b/apps/web/src/vim/composerVim.browser.test.ts
+@@ -218,6 +218,49 @@ describe("registers, as nvim without clipboard=unnamedplus", () => {
+   });
+ });
+ 
++describe("line numbers, as set number relativenumber", () => {
++  const numbers = (editor: Editor) =>
++    [...editor.view.dom.parentElement!.querySelectorAll(".vim-line-number")].map(
++      (number) => number.textContent,
++    );
++  const currentNumber = (editor: Editor) =>
++    editor.view.dom.parentElement!.querySelector(".vim-line-number-current")?.textContent;
++
++  it("shows the cursor's line number and the other lines' distance from it", () => {
++    using editor = makeEditor("one\ntwo\nthree\nfour");
++    caretAt(editor, "three");
++    press(editor, "<Esc>");
++    expect(numbers(editor)).toEqual(["2", "1", "3", "1"]);
++    expect(currentNumber(editor)).toBe("3");
++    expect(editor.view.dom.classList.contains("vim-has-line-numbers")).toBe(true);
++  });
++
++  it("puts each number beside its line", () => {
++    using editor = makeEditor("one\ntwo");
++    const paragraphs = editor.view.dom.querySelectorAll("p");
++    const marks = editor.view.dom.parentElement!.querySelectorAll(".vim-line-number");
++    for (const [index, paragraph] of [...paragraphs].entries()) {
++      const line = paragraph.getBoundingClientRect();
++      const mark = marks[index]!.getBoundingClientRect();
++      expect(Math.abs(mark.top - line.top)).toBeLessThan(1);
++      expect(mark.right).toBeLessThanOrEqual(line.left);
++    }
++  });
++
++  it("numbers each wrapped line and follows the cursor down them", () => {
++    using editor = makeEditor("alpha beta gamma delta epsilon zeta eta theta\nnext");
++    editor.view.dom.style.width = "16ch";
++    caretAt(editor, "alpha");
++    press(editor, "<Esc>");
++    const count = numbers(editor).length;
++    expect(count).toBeGreaterThan(3);
++    expect(currentNumber(editor)).toBe("1");
++    press(editor, "jj");
++    expect(currentNumber(editor)).toBe("3");
++    expect(numbers(editor).slice(0, 3)).toEqual(["2", "1", "3"]);
++  });
++});
++
+ describe("mappings from remap.lua", () => {
+   it("J joins lines and keeps the cursor where it was", () => {
+     using editor = makeEditor("ab\ncd");
+diff --git a/apps/web/src/vim/composerVim.css b/apps/web/src/vim/composerVim.css
+new file mode 100644
+index 00000000..9c90bfe4
+--- /dev/null
++++ b/apps/web/src/vim/composerVim.css
+@@ -0,0 +1,30 @@
++/* Line numbers beside the composer; the theme sets the colors (LineNr, CursorLineNr). */
++.ProseMirror.vim-has-line-numbers {
++  padding-inline-start: calc(var(--vim-line-number-width) + 1ch) !important;
++}
++
++:root {
++  --vim-line-number-width: 3ch;
++}
++
++.vim-line-numbers {
++  position: absolute;
++  width: var(--vim-line-number-width);
++  overflow: hidden;
++  pointer-events: none;
++  user-select: none;
++  font-variant-numeric: tabular-nums;
++}
++
++.vim-line-number {
++  position: absolute;
++  inset-inline: 0;
++  text-align: end;
++  white-space: nowrap;
++  color: var(--vim-line-number, var(--muted-foreground));
++}
++
++.vim-line-number-current {
++  color: var(--vim-current-line-number, var(--foreground));
++  font-weight: 700;
++}
+diff --git a/apps/web/src/vim/composerVim.ts b/apps/web/src/vim/composerVim.ts
+index e70550bf..baf67855 100644
+--- a/apps/web/src/vim/composerVim.ts
++++ b/apps/web/src/vim/composerVim.ts
+@@ -14,11 +14,13 @@ import {
+ } from "./vendor/clipboard";
+ import { pasteAfter, pasteBefore } from "./vendor/commands";
+ import { motionDown, motionUp } from "./vendor/motions";
++import { createLineNumbersPlugin } from "./composerLineNumbers";
+ import { createVimPlugin, vimPluginKey } from "./vendor/state";
+ import type { VimState } from "./vendor/types";
+ import { lineEndAt, lineStartAt } from "./vendor/utils";
+ import { getVisualRange, updateVisualSelection } from "./vendor/visual";
+ import "./vendor/vim-mode.css";
++import "./composerVim.css";
+ 
+ /** `vim.g.mapleader = " "` */
+ const LEADER = " ";
+@@ -461,6 +463,7 @@ export const ComposerVimExtension = Extension.create({
+         },
+         { initialMode: "insert", handleKeyDown: createMappingHandler() },
+       ),
++      createLineNumbersPlugin(),
+     ];
+   },
+ });

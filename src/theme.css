@@ -181,6 +181,9 @@ html[data-theme-id]:has([data-vim-mode="replace"]:focus) [data-chat-header]::bef
   --vim-visual-background: var(--tn-visual-bg);
   --vim-search-background: var(--tn-search-bg);
   --vim-search-current-background: var(--tn-incsearch-bg);
+  /* The composer's line numbers: LineNr, and CursorLineNr for the cursor's line. */
+  --vim-line-number: var(--tn-linenr);
+  --vim-current-line-number: var(--tn-cursor-linenr);
 }
 
 /* ---- Code blocks ------------------------------------------------------- *

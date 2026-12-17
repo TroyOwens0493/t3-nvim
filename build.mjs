@@ -133,6 +133,7 @@ const tokens = {
   "--tn-separator": fg("WinSeparator"),
   "--tn-gutter-fg": p.fg_gutter,
   "--tn-linenr": fg("LineNr"),
+  "--tn-cursor-linenr": fg("CursorLineNr"),
   "--tn-colorcolumn": bg("ColorColumn"),
   "--tn-visual-bg": bg("Visual"),
   "--tn-git-add": p["git.add"],

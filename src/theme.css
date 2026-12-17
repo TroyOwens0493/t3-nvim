@@ -89,23 +89,26 @@ textarea {
   box-shadow: none !important;
 }
 
-/* Composer: a telescope prompt. Quiet border until the text input has focus,
-   then TelescopePromptBorder orange around the input only. With a banner
-   attached above it (such as a model's question), the card stays quiet and
-   the input's own outline turns orange. */
+/* Composer: a telescope prompt. The input has a quiet rounded border that
+   turns TelescopePromptBorder orange while it has focus. Banners attached
+   above it (usage limits, a model's question) share the card unframed, so the
+   card and T3's own outlines are cleared. */
 [data-slot="composer-host"] {
   background: var(--tn-float-bg) !important;
-  border: 1px solid var(--tn-gutter-fg) !important;
+  border: none !important;
   border-radius: 8px !important;
   box-shadow: none !important;
 }
-[data-slot="composer-host"]:has(.composer-tiptap:focus):not(:has([data-composer-banner-surface="attached"])) {
-  border-color: var(--tn-prompt-border) !important;
+[data-slot="composer-host"]::after,
+[data-chat-composer-main-surface]::after,
+[data-composer-banner-surface]::before {
+  border-color: transparent !important;
 }
-[data-slot="composer-host"]:has([data-composer-banner-surface="attached"]) [data-chat-composer-main-surface] {
+[data-chat-composer-main-surface] {
+  border: 1px solid var(--tn-gutter-fg) !important;
   border-radius: 8px !important;
 }
-[data-slot="composer-host"]:has([data-composer-banner-surface="attached"]) [data-chat-composer-main-surface]:has(.composer-tiptap:focus)::after {
+[data-chat-composer-main-surface]:has(.composer-tiptap:focus) {
   border-color: var(--tn-prompt-border) !important;
 }
 

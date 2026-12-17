@@ -1,0 +1,102 @@
+From 8caf21928a090f0aba23419e784ca6ff6dae6a81 Mon Sep 17 00:00:00 2001
+From: TroyOwens0493 <147565176+TroyOwens0493@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 15:52:01 -0700
+Subject: [PATCH 10/10] Never type vim's insert commands into an unfocused
+ composer
+
+A composer left in insert mode typed i, a or o pressed elsewhere in the
+chat as text. Typed outside the composer, they now always run as
+commands from normal mode, so they focus it in insert mode without
+adding the letter.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../web/src/components/ComposerPromptEditorTiptap.tsx |  5 +----
+ apps/web/src/vim/composerVim.ts                       | 11 +++--------
+ apps/web/src/vim/composerVimModes.browser.test.tsx    |  9 +++++++--
+ 3 files changed, 11 insertions(+), 14 deletions(-)
+
+diff --git a/apps/web/src/components/ComposerPromptEditorTiptap.tsx b/apps/web/src/components/ComposerPromptEditorTiptap.tsx
+index e4e78af3..e1e208b9 100644
+--- a/apps/web/src/components/ComposerPromptEditorTiptap.tsx
++++ b/apps/web/src/components/ComposerPromptEditorTiptap.tsx
+@@ -5,7 +5,6 @@ import {
+   isVimSearchActive,
+   runVimInsertCommand,
+   setVimMode,
+-  vimModeOf,
+   vimStartMode,
+ } from "../vim/composerVim";
+ import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
+@@ -198,8 +197,7 @@ export interface ComposerPromptEditorHandle {
+     contextIds: string[];
+   };
+   isCaretOnVisualEdge: (edge: "start" | "end") => boolean;
+-  /** Focuses the composer and runs vim's insert command `key` (i, a, I, A, o, O), unless it is
+-   * already in insert mode, where the key is text. */
++  /** Focuses the composer and runs vim's insert command `key` (i, a, I, A, o, O). */
+   runVimInsertCommand: (key: string) => boolean;
+ }
+ 
+@@ -2300,7 +2298,6 @@ function ComposerPromptEditorTiptapInner(
+       focusAt: (cursor) => focusAt(cursor),
+       runVimInsertCommand: (key) => {
+         if (!editor?.isEditable || !isVimInsertCommand(key)) return false;
+-        if (vimModeOf(editor.state) === "insert") return false;
+         focusAt(snapshotRef.current.cursor, snapshotRef.current.expandedCursor);
+         return runVimInsertCommand(editor.view, key);
+       },
+diff --git a/apps/web/src/vim/composerVim.ts b/apps/web/src/vim/composerVim.ts
+index 9d423c5e..73b819c0 100644
+--- a/apps/web/src/vim/composerVim.ts
++++ b/apps/web/src/vim/composerVim.ts
+@@ -464,23 +464,18 @@ export function isVimInsertCommand(key: string): boolean {
+ }
+ 
+ /**
+- * Runs an insert command typed elsewhere in the chat, as if typed in the focused composer. In
+- * insert mode the key is text, so it returns false and T3 types it.
++ * Runs an insert command typed elsewhere in the chat, as if typed in the focused composer. A
++ * composer left in another mode, insert included, takes it as a command from normal mode.
+  */
+ export function runVimInsertCommand(view: EditorView, key: string): boolean {
+   const vim = vimPluginKey.getState(view.state);
+-  if (!vim || vim.mode === "insert" || !isVimInsertCommand(key)) return false;
++  if (!vim || !isVimInsertCommand(key)) return false;
+   if (vim.mode !== "normal") setVimMode(view.state, "normal");
+   const event = new KeyboardEvent("keydown", { key });
+   view.someProp("handleKeyDown", (handle) => handle(view, event));
+   return true;
+ }
+ 
+-/** The composer's vim mode, or null when it has no vim layer. */
+-export function vimModeOf(state: EditorState) {
+-  return vimPluginKey.getState(state)?.mode ?? null;
+-}
+-
+ /** True while a `/` search is typed, when every key, Enter included, belongs to vim. */
+ export function isVimSearchActive(state: EditorState): boolean {
+   return vimPluginKey.getState(state)?.searchActive === true;
+diff --git a/apps/web/src/vim/composerVimModes.browser.test.tsx b/apps/web/src/vim/composerVimModes.browser.test.tsx
+index b8d92bb7..a2adba02 100644
+--- a/apps/web/src/vim/composerVimModes.browser.test.tsx
++++ b/apps/web/src/vim/composerVimModes.browser.test.tsx
+@@ -146,11 +146,16 @@ describe("insert commands typed while the composer lacks focus", () => {
+     expect(screen.mode()).toBe("normal");
+   });
+ 
+-  it("types the key when the composer is already in insert mode", async () => {
++  it("runs i without typing it when the composer was left in insert mode", async () => {
+     await using screen = await mount("thread-a", "hello");
+     await screen.focus();
+     await userEvent.keyboard("i");
+     (document.activeElement as HTMLElement).blur();
+-    expect(screen.handle.current!.runVimInsertCommand("i")).toBe(false);
++    await act(() => {
++      expect(screen.handle.current!.runVimInsertCommand("i")).toBe(true);
++    });
++    expect(document.activeElement).toBe(screen.element);
++    expect(screen.mode()).toBe("insert");
++    expect(screen.text()).toBe("hello");
+   });
+ });

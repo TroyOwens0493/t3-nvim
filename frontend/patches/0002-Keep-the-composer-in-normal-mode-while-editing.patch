@@ -1,0 +1,185 @@
+From 0b806d22ebd8a132a230b2a2e265f18353f366d6 Mon Sep 17 00:00:00 2001
+From: TroyOwens0493 <147565176+TroyOwens0493@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 13:28:58 -0700
+Subject: [PATCH 2/2] Keep the composer in normal mode while editing
+
+Text from input methods and macOS press-and-hold no longer types in
+normal or visual mode. Only a thread switch, a send clearing the draft, or
+text added while the composer lacks focus returns it to insert mode, not
+the user's own edits. Normal-mode motions stop on the last character of
+their line, and l no longer wraps.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../components/ComposerPromptEditorTiptap.tsx |  8 ++--
+ apps/web/src/vim/composerVim.browser.test.ts  | 42 +++++++++++++++++++
+ apps/web/src/vim/vendor/README.md             |  5 ++-
+ apps/web/src/vim/vendor/keyHandler.ts         | 26 ++++++++++--
+ apps/web/src/vim/vendor/state.ts              |  6 +++
+ 5 files changed, 80 insertions(+), 7 deletions(-)
+
+diff --git a/apps/web/src/components/ComposerPromptEditorTiptap.tsx b/apps/web/src/components/ComposerPromptEditorTiptap.tsx
+index 20241deb..69d4fd62 100644
+--- a/apps/web/src/components/ComposerPromptEditorTiptap.tsx
++++ b/apps/web/src/components/ComposerPromptEditorTiptap.tsx
+@@ -2073,9 +2073,11 @@ function ComposerPromptEditorTiptapInner(
+     if (!initialSelection && previousSnapshot.value === value && !isFocused) return;
+ 
+     isApplyingControlledUpdateRef.current = true;
+-    // New content from outside (a send clearing the draft, another thread's draft, text typed
+-    // while the composer lacked focus) starts in insert mode, so the next keys type.
+-    if (draftChanged || previousSnapshot.value !== value) enterVimInsertMode(editor.state);
++    // Another thread's draft, a send clearing this one, or text typed while the composer lacked
++    // focus starts in insert mode, so the next keys type. Echoes of the user's own edits keep the mode.
++    if (draftChanged || (previousSnapshot.value !== value && (value === "" || !isFocused))) {
++      enterVimInsertMode(editor.state);
++    }
+     const pendingCitation =
+       !draftChanged && citationRequestRef.current?.value === value
+         ? citationRequestRef.current
+diff --git a/apps/web/src/vim/composerVim.browser.test.ts b/apps/web/src/vim/composerVim.browser.test.ts
+index c5e2fe87..cfab1eca 100644
+--- a/apps/web/src/vim/composerVim.browser.test.ts
++++ b/apps/web/src/vim/composerVim.browser.test.ts
+@@ -113,6 +113,35 @@ describe("modes", () => {
+     expect(mode(editor)).toBe("insert");
+   });
+ 
++  it("drops text that arrives without a keydown outside insert mode", () => {
++    using editor = makeEditor("abc");
++    const { view } = editor;
++    // How input methods and macOS press-and-hold accents deliver text.
++    const typeText = (text: string) =>
++      view.someProp("handleTextInput", (handle) =>
++        handle(view, view.state.selection.from, view.state.selection.to, text, () =>
++          view.state.tr.insertText(text),
++        ),
++      ) === true;
++    expect(typeText("x")).toBe(false);
++    press(editor, "<Esc>");
++    expect(typeText("x")).toBe(true);
++    press(editor, "v");
++    expect(typeText("x")).toBe(true);
++  });
++
++  it("keeps the normal-mode cursor on a character of its own line", () => {
++    using editor = makeEditor("abc\nde");
++    caretAt(editor, "c");
++    press(editor, "<Esc>0$");
++    const lastChar = editor.state.selection.head;
++    expect(editor.state.doc.textBetween(lastChar, lastChar + 1)).toBe("c");
++    press(editor, "l");
++    expect(editor.state.selection.head).toBe(lastChar);
++    press(editor, "0lllll");
++    expect(editor.state.selection.head).toBe(lastChar);
++  });
++
+   it("moves left on Backspace in normal mode instead of deleting", () => {
+     using editor = makeEditor("abc");
+     caretAt(editor, "c");
+@@ -139,6 +168,19 @@ describe("registers, as nvim without clipboard=unnamedplus", () => {
+     expect(clipboard.writes()).toBe(0);
+   });
+ 
++  it.each([
++    ["yyP", "one\none\ntwo"],
++    ["yyjp", "one\ntwo\none"],
++    ["ddp", "two\none"],
++  ])("%s puts whole lines without a blank line", (keys, expected) => {
++    using _timers = fakeTimers();
++    using editor = makeEditor("one\ntwo");
++    caretAt(editor, "one");
++    press(editor, `<Esc>${keys}`);
++    vi.advanceTimersByTime(1000);
++    expect(text(editor)).toBe(expected);
++  });
++
+   it("<leader>yy copies to the system clipboard too", () => {
+     using clipboard = spyOnClipboard();
+     using editor = makeEditor("one\ntwo");
+diff --git a/apps/web/src/vim/vendor/README.md b/apps/web/src/vim/vendor/README.md
+index da528be4..958d3540 100644
+--- a/apps/web/src/vim/vendor/README.md
++++ b/apps/web/src/vim/vendor/README.md
+@@ -13,8 +13,11 @@ Changes from upstream, each marked `t3-nvim:` in the code:
+   Yanks and deletes fill the unnamed register only. `setRegisterTarget("plus")`
+   also writes the system clipboard, and `"blackhole"` writes nothing.
+ - `keyHandler.ts`: `p` and `P` paste the unnamed register, synchronously.
++  Normal-mode motions stop on a line's last character, and `l` doesn't wrap.
+ - `state.ts`: `createVimPlugin` takes options for the starting mode and a
+-  key handler that runs first, for the mappings in `../composerVim.ts`.
++  key handler that runs first, for the mappings in `../composerVim.ts`. Text
++  input outside insert and replace mode (input methods, macOS press-and-hold)
++  is dropped.
+ - `vim-mode.css`: colors come from the app's theme variables.
+ - Removed `index.ts` and `tiptap.ts`; `../composerVim.ts` replaces them.
+ - Each `.ts` file starts with `// @ts-nocheck`, and the folder is excluded from
+diff --git a/apps/web/src/vim/vendor/keyHandler.ts b/apps/web/src/vim/vendor/keyHandler.ts
+index 461bdd9c..7e3a18b3 100644
+--- a/apps/web/src/vim/vendor/keyHandler.ts
++++ b/apps/web/src/vim/vendor/keyHandler.ts
+@@ -168,6 +168,19 @@ function moveCursor(state: EditorState, pos: number): Transaction {
+   return tr
+ }
+ 
++/**
++ * t3-nvim: in normal mode the cursor sits on a character, never after the
++ * last one, so motions that land on a line's end stop on its last character.
++ */
++function clampToLastChar(state: EditorState, pos: number): number {
++  try {
++    const end = lineEndAt(state, pos)
++    return pos === end && end > lineStartAt(state, pos) ? end - 1 : pos
++  } catch {
++    return pos
++  }
++}
++
+ /**
+  * Find the nearest scrollable ancestor of an element (including the element
+  * itself), stopping short of the document body/root so the outer page is never
+@@ -1801,7 +1814,7 @@ export function handleKeyDown(
+         savedGoal,
+       )
+       if (targetPos !== null) {
+-        view.dispatch(moveCursor(state, targetPos))
++        view.dispatch(moveCursor(state, clampToLastChar(state, targetPos)))
+       }
+       clearPendingState(vimState)
+       vimState.goalColumn = savedGoal
+@@ -1824,9 +1837,16 @@ export function handleKeyDown(
+     case '+':
+     case '-':
+     case '_': {
+-      const targetPos = resolveMotionKey(state, pos, key, count, false)
++      // t3-nvim: l stays on its line, as with nvim's default whichwrap.
++      const targetPos =
++        key === 'l'
++          ? Math.min(
++              resolveMotionKey(state, pos, key, count, false) ?? pos,
++              lineEndAt(state, pos),
++            )
++          : resolveMotionKey(state, pos, key, count, false)
+       if (targetPos !== null) {
+-        view.dispatch(moveCursor(state, targetPos))
++        view.dispatch(moveCursor(state, clampToLastChar(state, targetPos)))
+       }
+       clearPendingState(vimState)
+       return true
+diff --git a/apps/web/src/vim/vendor/state.ts b/apps/web/src/vim/vendor/state.ts
+index 317756e1..c33a209b 100644
+--- a/apps/web/src/vim/vendor/state.ts
++++ b/apps/web/src/vim/vendor/state.ts
+@@ -136,6 +136,12 @@ export function createVimPlugin(
+         _to: number,
+         text: string,
+       ) {
++        // t3-nvim: outside insert and replace mode, text that arrives without a
++        // handled keydown (macOS press-and-hold accents, input methods,
++        // dictation) is dropped, as typed text is.
++        if (vimState.mode !== 'insert' && vimState.mode !== 'replace') {
++          return true
++        }
+         if (vimState.isTrackingInsert) {
+           vimState.insertTextBuffer += text
+         }

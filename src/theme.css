@@ -65,6 +65,10 @@ textarea {
   caret-color: var(--tn-fg);
   caret-shape: block;
 }
+/* The vim composer draws its own block cursor outside insert mode. */
+.composer-tiptap:is(.vim-mode-normal, .vim-mode-visual, .vim-mode-visual-line) {
+  caret-color: transparent !important;
+}
 
 /* ---- Rounded floats (winborder=rounded) -------------------------------- *
  * FloatBorder on NormalFloat, the way every nvim float is drawn.          */

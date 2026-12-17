@@ -18,9 +18,9 @@ See [Vim composer](#vim-composer).
 - **Rounded floats** (`winborder=rounded`): menus, popovers, dialogs and
   tooltips are NormalFloat with a rounded FloatBorder. The composer is a
   telescope prompt: its border turns TelescopePromptBorder orange on focus.
-- **Statusline**: with the vim composer, nvim's default statusline and command
-  line sit at the bottom of the chat column: the thread as the file, `[+]` for
-  unsent text, the ruler, then `-- INSERT --` and any keys still being typed.
+- **Statusline**: with the vim composer, one bar in StatusLine colors sits at
+  the bottom of the chat column: `-- INSERT --` (or a search or message), then
+  any keys still being typed and the ruler.
 - **Code blocks** look like nvim windows: a winbar header, a line-number column
   (LineNr) with a sign column, `colorcolumn=80`, `tabstop=4`, and `nowrap`.
 - **Cursor** (`guicursor=""`): a block caret where Chromium supports
@@ -98,6 +98,7 @@ app with vim editing in the composer, kept here as patches on the release in
 - My `remap.lua` keymaps that apply to text: leader is Space, `<C-c>`, `J`,
   `nr`/`pr`, `<C-d>`/`<C-u>` centering, `Q`, visual `J`/`K`, `<leader>y`/`Y`,
   `<leader>d`, and visual `<leader>p`. Multi-key maps wait 1 s, like `timeoutlen`.
+- In insert mode, `Ctrl-W` deletes the word before the cursor.
 - `j` and `k` move by the line as displayed, so each wrapped line of a long
   message is a line (like `gj`/`gk`). Visual-line mode and `dj`/`dk` use whole lines.
 - Line numbers beside the composer, like `set number relativenumber`, counting

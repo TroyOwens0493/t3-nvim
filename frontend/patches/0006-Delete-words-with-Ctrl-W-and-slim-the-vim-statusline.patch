@@ -1,0 +1,363 @@
+From b7ecb67b720faf414ca55c6968f1d503688acf7b Mon Sep 17 00:00:00 2001
+From: TroyOwens0493 <147565176+TroyOwens0493@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 14:40:48 -0700
+Subject: [PATCH 6/6] Delete words with Ctrl-W and slim the vim statusline to
+ one row
+
+In insert mode, Ctrl-W deletes the spaces before the cursor and one run
+of word characters or punctuation, and at a line's start joins the line
+above, as in nvim. The statusline drops the thread's name, which the chat
+header already shows, and puts the mode on its row beside the pending
+keys and ruler.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ apps/web/src/components/ChatView.tsx         |  8 +--
+ apps/web/src/vim/VimStatusLine.tsx           | 25 ++++----
+ apps/web/src/vim/composerVim.browser.test.ts | 61 ++++++++++++++++----
+ apps/web/src/vim/composerVim.css             | 33 +++--------
+ apps/web/src/vim/composerVim.ts              | 42 +++++++++++++-
+ apps/web/src/vim/vimStatus.ts                |  5 +-
+ 6 files changed, 109 insertions(+), 65 deletions(-)
+
+diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
+index ff51949e..638a1e35 100644
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -4689,13 +4689,7 @@ export default function ChatView(props: ChatViewProps) {
+           </ThreadFindCanvas>
+         </div>
+ 
+-        {embedded ? null : (
+-          <VimStatusLine
+-            file={
+-              activeProject ? `${activeProject.title}/${activeThread.title}` : activeThread.title
+-            }
+-          />
+-        )}
++        {embedded ? null : <VimStatusLine />}
+ 
+         {embedded ? null : (
+           <ChatTerminalDrawers
+diff --git a/apps/web/src/vim/VimStatusLine.tsx b/apps/web/src/vim/VimStatusLine.tsx
+index 54cb9108..1a81bb17 100644
+--- a/apps/web/src/vim/VimStatusLine.tsx
++++ b/apps/web/src/vim/VimStatusLine.tsx
+@@ -14,26 +14,21 @@ const MODE_MESSAGES: Readonly<Record<Mode, string>> = {
+ };
+ 
+ /**
+- * nvim's default statusline and command line for the composer: the thread as the file, `[+]` for
+- * unsent text and the ruler, then the mode or a message, with keys still being typed on the right.
++ * One nvim-style bar for the composer: the mode, a search or a message on the left, then keys still
++ * being typed and the ruler. The thread's name is already in the chat header.
+  */
+-export function VimStatusLine({ file }: { file: string }) {
++export function VimStatusLine() {
+   const status = useSyncExternalStore(subscribeVimStatus, readVimStatus);
+   const ruler = (status?.ruler ?? "0,0-1").padEnd(14);
+   return (
+     <div data-vim-statusline aria-hidden>
+-      <div data-vim-statusline-part="status">
+-        <span data-vim-statusline-part="file">{status?.modified ? `${file} [+]` : file}</span>
+-        <span data-vim-statusline-part="ruler">{`${ruler} ${status?.position ?? "All"}`}</span>
+-      </div>
+-      <div data-vim-statusline-part="command">
+-        {status?.message ? (
+-          <span data-vim-statusline-part="message">{status.message}</span>
+-        ) : (
+-          <span data-vim-statusline-part="mode">{status ? MODE_MESSAGES[status.mode] : ""}</span>
+-        )}
+-        <span data-vim-statusline-part="showcmd">{status?.showcmd ?? ""}</span>
+-      </div>
++      {status?.message ? (
++        <span data-vim-statusline-part="message">{status.message}</span>
++      ) : (
++        <span data-vim-statusline-part="mode">{status ? MODE_MESSAGES[status.mode] : ""}</span>
++      )}
++      <span data-vim-statusline-part="showcmd">{status?.showcmd ?? ""}</span>
++      <span data-vim-statusline-part="ruler">{`${ruler} ${status?.position ?? "All"}`}</span>
+     </div>
+   );
+ }
+diff --git a/apps/web/src/vim/composerVim.browser.test.ts b/apps/web/src/vim/composerVim.browser.test.ts
+index 1db710f1..78f1bbb1 100644
+--- a/apps/web/src/vim/composerVim.browser.test.ts
++++ b/apps/web/src/vim/composerVim.browser.test.ts
+@@ -67,11 +67,11 @@ function mode(editor: Editor) {
+   return editor.view.dom.getAttribute("data-vim-mode");
+ }
+ 
+-function caretAt(editor: Editor, needle: string) {
++function caretAt(editor: Editor, needle: string, offset = 0) {
+   let pos = -1;
+   editor.state.doc.descendants((node, nodePos) => {
+     if (pos < 0 && node.isText && node.text!.includes(needle)) {
+-      pos = nodePos + node.text!.indexOf(needle);
++      pos = nodePos + node.text!.indexOf(needle) + offset;
+     }
+   });
+   editor.view.dispatch(editor.state.tr.setSelection(TextSelection.create(editor.state.doc, pos)));
+@@ -155,6 +155,44 @@ describe("modes", () => {
+   });
+ });
+ 
++describe("insert-mode <C-w>", () => {
++  it.each([
++    ["hello world", "world", "hello "],
++    ["hello world   ", "world   ", "hello "],
++    ["path/to.file", "file", "path/to."],
++    ["path/to.", "to.", "path/to"],
++    ["one", "one", ""],
++  ])("deletes the word before the cursor in %j", (value, endOf, expected) => {
++    using editor = makeEditor(value);
++    caretAt(editor, endOf, endOf.length);
++    const [event] = press(editor, "<C-w>");
++    expect(text(editor)).toBe(expected);
++    expect(event!.defaultPrevented).toBe(true);
++    expect(mode(editor)).toBe("insert");
++  });
++
++  it("joins the line above at the start of a line", () => {
++    using editor = makeEditor("one\ntwo");
++    caretAt(editor, "two");
++    press(editor, "<C-w>");
++    expect(text(editor)).toBe("onetwo");
++  });
++
++  it("deletes word after word", () => {
++    using editor = makeEditor("a quick brown fox");
++    caretAt(editor, "fox", 3);
++    press(editor, "<C-w><C-w>");
++    expect(text(editor)).toBe("a quick ");
++  });
++
++  it("is not a word deletion in normal mode", () => {
++    using editor = makeEditor("hello world");
++    caretAt(editor, "world", 5);
++    press(editor, "<Esc><C-w>");
++    expect(text(editor)).toBe("hello world");
++  });
++});
++
+ describe("registers, as nvim without clipboard=unnamedplus", () => {
+   it("dd and p use the unnamed register and leave the system clipboard alone", () => {
+     using clipboard = spyOnClipboard();
+@@ -282,7 +320,7 @@ describe("line numbers, as set number relativenumber", () => {
+ });
+ 
+ describe("statusline", () => {
+-  it("reports the mode, ruler, unsent text and keys still being typed", () => {
++  it("reports the mode, ruler and keys still being typed", () => {
+     using editor = makeEditor("one two\nthree");
+     editor.view.focus();
+     caretAt(editor, "two");
+@@ -292,7 +330,6 @@ describe("statusline", () => {
+       mode: "normal",
+       ruler: "1,4",
+       position: "All",
+-      modified: true,
+       showcmd: "",
+     });
+     press(editor, "2d");
+@@ -304,20 +341,22 @@ describe("statusline", () => {
+     expect(readVimStatus()?.mode).toBe("insert");
+   });
+ 
+-  it("shows an empty composer as 0,0-1 without [+]", () => {
++  it("shows an empty composer as 0,0-1", () => {
+     using editor = makeEditor("");
+     editor.view.focus();
+-    expect(readVimStatus()).toMatchObject({ ruler: "0,0-1", modified: false });
++    expect(readVimStatus()?.ruler).toBe("0,0-1");
+   });
+ 
+-  it("draws the file, ruler, mode and pending keys in nvim's layout", async () => {
++  it("draws the mode, pending keys and ruler on one line, without the thread's name", async () => {
+     using editor = makeEditor("hello");
+     editor.view.focus();
+-    await using screen = await render(createElement(VimStatusLine, { file: "t3-nvim/My thread" }));
++    await using screen = await render(createElement(VimStatusLine));
+     const bar = screen.container.querySelector("[data-vim-statusline]")!;
+-    expect(bar.querySelector("[data-vim-statusline-part=file]")?.textContent).toBe(
+-      "t3-nvim/My thread [+]",
+-    );
++    expect([...bar.children].map((part) => part.getAttribute("data-vim-statusline-part"))).toEqual([
++      "mode",
++      "showcmd",
++      "ruler",
++    ]);
+     expect(bar.querySelector("[data-vim-statusline-part=mode]")?.textContent).toBe("-- INSERT --");
+     await act(async () => {
+       press(editor, "<Esc> ");
+diff --git a/apps/web/src/vim/composerVim.css b/apps/web/src/vim/composerVim.css
+index 749701cb..3570d5c4 100644
+--- a/apps/web/src/vim/composerVim.css
++++ b/apps/web/src/vim/composerVim.css
+@@ -29,50 +29,31 @@
+   font-weight: 700;
+ }
+ 
+-/* nvim's default statusline and command line at the bottom of the chat column. */
++/* One nvim-style bar at the bottom of the chat column, in StatusLine colors. */
+ [data-vim-statusline] {
++  display: flex;
+   flex: none;
++  gap: 1ch;
++  padding-inline: 1ch;
++  white-space: pre;
+   font-family: var(--font-mono);
+   font-size: var(--font-size-code, 0.8125rem);
+   line-height: 1.6;
+   user-select: none;
+-}
+-
+-[data-vim-statusline-part="status"],
+-[data-vim-statusline-part="command"] {
+-  display: flex;
+-  gap: 1ch;
+-  padding-inline: 1ch;
+-  white-space: pre;
+-}
+-
+-[data-vim-statusline-part="status"] {
+   background: var(--vim-statusline-background, var(--muted));
+   color: var(--vim-statusline-foreground, var(--muted-foreground));
+ }
+ 
+-[data-vim-statusline-part="file"] {
+-  flex: 1;
+-  min-width: 0;
+-  overflow: hidden;
+-  text-overflow: ellipsis;
+-}
+-
+-[data-vim-statusline-part="command"] {
+-  min-height: 1.6em;
+-  background: var(--background);
+-  color: var(--foreground);
+-}
+-
+ [data-vim-statusline-part="message"],
+ [data-vim-statusline-part="mode"] {
+   flex: 1;
+   min-width: 0;
+   overflow: hidden;
++  text-overflow: ellipsis;
+ }
+ 
+ [data-vim-statusline-part="mode"] {
+-  color: var(--vim-mode-message, var(--muted-foreground));
++  color: var(--vim-mode-message, currentColor);
+   font-weight: 700;
+ }
+ 
+diff --git a/apps/web/src/vim/composerVim.ts b/apps/web/src/vim/composerVim.ts
+index 7e934dd1..5d74bf7a 100644
+--- a/apps/web/src/vim/composerVim.ts
++++ b/apps/web/src/vim/composerVim.ts
+@@ -4,6 +4,7 @@
+  * returns to it whenever T3 replaces its content, so a new message can be typed right away.
+  */
+ import { Extension } from "@tiptap/core";
++import { joinBackward } from "@tiptap/pm/commands";
+ import { Plugin, TextSelection, type EditorState } from "@tiptap/pm/state";
+ import type { EditorView } from "@tiptap/pm/view";
+ 
+@@ -18,7 +19,7 @@ import { createLineNumbersPlugin, cursorDisplayLine } from "./composerLineNumber
+ import { createVimPlugin, vimPluginKey } from "./vendor/state";
+ import { clearVimStatus, isVimStatusOwner, publishVimStatus } from "./vimStatus";
+ import type { VimState } from "./vendor/types";
+-import { lineEndAt, lineStartAt } from "./vendor/utils";
++import { isWhitespace, isWordChar, lineEndAt, lineStartAt } from "./vendor/utils";
+ import { getVisualRange, updateVisualSelection } from "./vendor/visual";
+ import "./vendor/vim-mode.css";
+ import "./composerVim.css";
+@@ -309,6 +310,35 @@ function replaceSelection({ view, vim, feed }: MappingContext, replacedTextTarge
+   if (tr.docChanged || tr.selectionSet) view.dispatch(tr);
+ }
+ 
++/**
++ * Insert-mode `<C-w>`: deletes the spaces before the cursor, then one run of word characters or of
++ * punctuation. At a line's start it joins the line above, as nvim's default `backspace` allows.
++ */
++function deleteWordBefore(view: EditorView): boolean {
++  const { state } = view;
++  const { from, empty } = state.selection;
++  if (!empty) {
++    view.dispatch(state.tr.deleteSelection().scrollIntoView());
++    return true;
++  }
++  const lineStart = lineStartAt(state, from);
++  if (from === lineStart) return joinBackward(state, view.dispatch);
++  // One character per position: inline leaves such as chips read as U+FFFC.
++  const before = state.doc.textBetween(lineStart, from, "\n", "\uFFFC");
++  let start = before.length;
++  while (start > 0 && isWhitespace(before[start - 1]!)) start--;
++  const inWord = start > 0 && isWordChar(before[start - 1]!);
++  while (
++    start > 0 &&
++    !isWhitespace(before[start - 1]!) &&
++    isWordChar(before[start - 1]!) === inWord
++  ) {
++    start--;
++  }
++  view.dispatch(state.tr.delete(lineStart + start, from).scrollIntoView());
++  return true;
++}
++
+ function createMappingHandler() {
+   return function handleVimKeyDown(
+     view: EditorView,
+@@ -329,6 +359,15 @@ function createMappingHandler() {
+     };
+ 
+     if (event.isComposing || event.keyCode === 229) return false;
++    if (
++      vim.mode === "insert" &&
++      event.ctrlKey &&
++      !event.metaKey &&
++      !event.altKey &&
++      event.key.toLowerCase() === "w"
++    ) {
++      return deleteWordBefore(view);
++    }
+     if (event.key !== "j" && event.key !== "k") goalXByVim.delete(vim);
+     const mappings = mappingsFor(vim);
+     if (mappings === null || vim.searchActive) return finish(next(event));
+@@ -485,7 +524,6 @@ function refreshVimStatus(view: EditorView) {
+     mode: vim.mode,
+     ruler: `${line},${empty ? "0-1" : displayColumn(view, head)}`,
+     position: scrollPosition(view.dom),
+-    modified: !empty,
+     showcmd: `${vim.count ?? ""}${vim.ggPending ? "g" : ""}${vim.operator ?? ""}${vim.findMotion ?? ""}${pendingKeys}`,
+     message: vim.searchActive ? `/${vim.searchQuery}` : vim.statusMessage,
+   });
+diff --git a/apps/web/src/vim/vimStatus.ts b/apps/web/src/vim/vimStatus.ts
+index 4d10718d..2bed05cc 100644
+--- a/apps/web/src/vim/vimStatus.ts
++++ b/apps/web/src/vim/vimStatus.ts
+@@ -1,14 +1,12 @@
+ import type { Mode } from "./vendor/types";
+ 
+-/** What nvim's default statusline and command line show for the focused composer. */
++/** What the vim statusline shows for the focused composer. */
+ export interface VimStatus {
+   readonly mode: Mode;
+   /** `%l,%c%V`, such as `3,14` or `0,0-1` on an empty line. */
+   readonly ruler: string;
+   /** `%P`: All, Top, Bot, or a percentage. */
+   readonly position: string;
+-  /** `%m`: the composer holds unsent text. */
+-  readonly modified: boolean;
+   /** `showcmd`: a count, operator or mapping still being typed. */
+   readonly showcmd: string;
+   /** A `/` search being typed, or a message such as a match count. */
+@@ -24,7 +22,6 @@ function same(a: VimStatus, b: VimStatus) {
+     a.mode === b.mode &&
+     a.ruler === b.ruler &&
+     a.position === b.position &&
+-    a.modified === b.modified &&
+     a.showcmd === b.showcmd &&
+     a.message === b.message
+   );

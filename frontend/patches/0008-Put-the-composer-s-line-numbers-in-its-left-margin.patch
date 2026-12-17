@@ -1,0 +1,227 @@
+From 2572a225cd4062b200459e69b480daad4583662d Mon Sep 17 00:00:00 2001
+From: TroyOwens0493 <147565176+TroyOwens0493@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 15:31:40 -0700
+Subject: [PATCH 8/8] Put the composer's line numbers in its left margin
+
+The numbers sit in the card's left padding, right-aligned against the
+text, instead of over the text area. When they need more room than the
+padding, the text and the placeholder (or a suggested prompt) shift right
+together, so the placeholder no longer runs under the numbers. The column
+finds its wrapper on each render, since Tiptap builds the editor detached
+and moves it into the page later.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ apps/web/src/vim/composerLineNumbers.ts       | 62 ++++++++++++++-----
+ apps/web/src/vim/composerVim.browser.test.ts  |  2 +-
+ apps/web/src/vim/composerVim.css              | 12 ++--
+ .../src/vim/composerVimModes.browser.test.tsx | 38 ++++++++++--
+ 4 files changed, 85 insertions(+), 29 deletions(-)
+
+diff --git a/apps/web/src/vim/composerLineNumbers.ts b/apps/web/src/vim/composerLineNumbers.ts
+index b0582175..f4aa92a3 100644
+--- a/apps/web/src/vim/composerLineNumbers.ts
++++ b/apps/web/src/vim/composerLineNumbers.ts
+@@ -50,32 +50,39 @@ function measureDisplayLines(view: EditorView): DisplayLine[] {
+  */
+ export function createLineNumbersPlugin() {
+   return new Plugin({
+-    props: {
+-      // ProseMirror owns the editor's class attribute; this makes room for the numbers.
+-      attributes: { class: "vim-has-line-numbers" },
+-    },
+     view(view) {
+       const gutter = view.dom.ownerDocument.createElement("div");
+       gutter.className = "vim-line-numbers";
+       gutter.setAttribute("aria-hidden", "true");
+-      // The editor's wrapper anchors the column, so it is placed from layout offsets alone.
+-      const anchor = view.dom.parentElement;
+-      if (anchor && getComputedStyle(anchor).position === "static") {
+-        anchor.style.position = "relative";
+-      }
+-      anchor?.append(gutter);
++      // The editor shares its grid cell with the placeholder; both shift right by
++      // --vim-gutter-shift when the numbers need more room than the card's padding.
++      let grid: HTMLElement | null = null;
++      let shift = 0;
++      const releaseGrid = () => {
++        grid?.removeAttribute("data-vim-line-numbers");
++        grid?.style.removeProperty("--vim-gutter-shift");
++        grid = null;
++        shift = 0;
++      };
+ 
+       const render = () => {
++        // Tiptap builds the editor detached and moves it into the page later, so the
++        // wrapper that anchors the column is found on each render.
++        const anchor = view.dom.parentElement;
++        if (!anchor || !view.dom.isConnected) return;
++        if (gutter.parentElement !== anchor) anchor.append(gutter);
++        if (getComputedStyle(anchor).position === "static") anchor.style.position = "relative";
++        if (anchor.parentElement !== grid) {
++          releaseGrid();
++          grid = anchor.parentElement;
++          grid?.setAttribute("data-vim-line-numbers", "");
++        }
+         // A hidden composer has no layout to measure.
+-        if (gutter.offsetParent !== anchor || !view.dom.isConnected) return;
+-        gutter.style.top = `${view.dom.offsetTop + view.dom.clientTop}px`;
+-        gutter.style.left = `${view.dom.offsetLeft}px`;
+-        gutter.style.height = `${view.dom.clientHeight}px`;
++        if (gutter.offsetParent !== anchor) return;
+         const editorBox = view.dom.getBoundingClientRect();
+         // Measured boxes include any transform, such as a scaling animation; layout px don't.
+         const scale = view.dom.offsetHeight > 0 ? editorBox.height / view.dom.offsetHeight : 1;
+         const offset = editorBox.top + view.dom.clientTop * scale;
+-
+         const vim = vimPluginKey.getState(view.state);
+         const head =
+           vim && (vim.mode === "visual" || vim.mode === "visual-line") && vim.visualHead !== null
+@@ -94,6 +101,30 @@ export function createLineNumbersPlugin() {
+           lines.findIndex((line) => caret >= line.top && caret < line.bottom),
+         );
+         cursorDisplayLine.set(view, current);
++
++        // The shift is a border on the grid's children, so the anchor's border box stays put. From
++        // there, in layout px: where the text starts without the shift, and the card's inner edge.
++        // The column ends 1ch before the text and starts no closer than half a ch to the edge.
++        const digits = String(Math.max(lines.length, 1)).length;
++        gutter.style.width = `${digits}ch`;
++        const width = gutter.offsetWidth;
++        const ch = width / digits;
++        const anchorBox = anchor.getBoundingClientRect();
++        const padding = Number.parseFloat(getComputedStyle(view.dom).paddingInlineStart) || 0;
++        const textLeft =
++          (editorBox.left - anchorBox.left) / scale + view.dom.clientLeft + padding - shift;
++        const card = view.dom.closest("[data-chat-composer-main-surface]") ?? grid ?? anchor;
++        const edge =
++          (card.getBoundingClientRect().left - anchorBox.left) / scale + card.clientLeft + ch / 2;
++        const needed = Math.max(0, Math.ceil(edge + width + ch - textLeft));
++        if (needed !== shift) {
++          shift = needed;
++          grid?.style.setProperty("--vim-gutter-shift", `${shift}px`);
++        }
++        // The anchor's padding box starts after the shift, as the text does.
++        gutter.style.left = `${textLeft - ch - width}px`;
++        gutter.style.top = `${view.dom.offsetTop + view.dom.clientTop}px`;
++        gutter.style.height = `${view.dom.clientHeight}px`;
+         gutter.replaceChildren(
+           ...lines.map((line, index) => {
+             const number = gutter.ownerDocument.createElement("div");
+@@ -118,6 +149,7 @@ export function createLineNumbersPlugin() {
+           view.dom.removeEventListener("scroll", onScrollOrResize);
+           stopObservingResize();
+           gutter.remove();
++          releaseGrid();
+         },
+       };
+     },
+diff --git a/apps/web/src/vim/composerVim.browser.test.ts b/apps/web/src/vim/composerVim.browser.test.ts
+index eb6c9c03..5fe17c03 100644
+--- a/apps/web/src/vim/composerVim.browser.test.ts
++++ b/apps/web/src/vim/composerVim.browser.test.ts
+@@ -280,7 +280,7 @@ describe("line numbers, as set number relativenumber", () => {
+     press(editor, "<Esc>");
+     expect(numbers(editor)).toEqual(["2", "1", "3", "1"]);
+     expect(currentNumber(editor)).toBe("3");
+-    expect(editor.view.dom.classList.contains("vim-has-line-numbers")).toBe(true);
++    expect(editor.view.dom.closest("[data-vim-line-numbers]")).not.toBeNull();
+   });
+ 
+   it("puts each number beside its line", () => {
+diff --git a/apps/web/src/vim/composerVim.css b/apps/web/src/vim/composerVim.css
+index 3570d5c4..2453f77e 100644
+--- a/apps/web/src/vim/composerVim.css
++++ b/apps/web/src/vim/composerVim.css
+@@ -1,15 +1,11 @@
+-/* Line numbers beside the composer; the theme sets the colors (LineNr, CursorLineNr). */
+-.ProseMirror.vim-has-line-numbers {
+-  padding-inline-start: calc(var(--vim-line-number-width) + 1ch) !important;
+-}
+-
+-:root {
+-  --vim-line-number-width: 3ch;
++/* Line numbers in the composer's left margin; the theme sets the colors (LineNr, CursorLineNr).
++   When they need more room than the margin, the text and its placeholder shift right together. */
++[data-vim-line-numbers] > * {
++  border-inline-start: var(--vim-gutter-shift, 0px) solid transparent;
+ }
+ 
+ .vim-line-numbers {
+   position: absolute;
+-  width: var(--vim-line-number-width);
+   overflow: hidden;
+   pointer-events: none;
+   user-select: none;
+diff --git a/apps/web/src/vim/composerVimModes.browser.test.tsx b/apps/web/src/vim/composerVimModes.browser.test.tsx
+index 57ae7854..554e5584 100644
+--- a/apps/web/src/vim/composerVimModes.browser.test.tsx
++++ b/apps/web/src/vim/composerVimModes.browser.test.tsx
+@@ -1,5 +1,5 @@
+ import { createRef } from "react";
+-import { describe, expect, it } from "vite-plus/test";
++import { describe, expect, it, vi } from "vite-plus/test";
+ import { userEvent } from "vite-plus/test/browser";
+ 
+ import "~/index.css";
+@@ -14,7 +14,7 @@ import { vimStartMode } from "./composerVim";
+ vimStartMode.mode = "normal";
+ 
+ /** The composer as a thread shows it; the test plays the draft store by passing new props. */
+-function composer(draftKey: string, value: string) {
++function composer(draftKey: string, value: string, placeholder = "") {
+   return (
+     <ComposerPromptEditor
+       editorRef={createRef<ComposerPromptEditorHandle>()}
+@@ -25,7 +25,7 @@ function composer(draftKey: string, value: string) {
+       contextRecords={new Map()}
+       skills={[]}
+       disabled={false}
+-      placeholder=""
++      placeholder={placeholder}
+       onChange={() => {}}
+       onPaste={() => {}}
+       onCommandKeyDown={() => false}
+@@ -33,8 +33,8 @@ function composer(draftKey: string, value: string) {
+   );
+ }
+ 
+-async function mount(draftKey: string, value: string) {
+-  const screen = await render(composer(draftKey, value));
++async function mount(draftKey: string, value: string, placeholder = "") {
++  const screen = await render(composer(draftKey, value, placeholder));
+   const editor = screen.container.querySelector<HTMLElement>(".tiptap")!;
+   return Object.assign(screen, {
+     mode: () => editor.getAttribute("data-vim-mode"),
+@@ -78,3 +78,31 @@ describe("the composer's vim mode across drafts", () => {
+     expect(screen.mode()).toBe("normal");
+   });
+ });
++
++describe("line numbers beside the real composer", () => {
++  it("keeps the numbers out of the text and starts the placeholder after them", async () => {
++    await using screen = await mount("thread-a", "", "Ask anything");
++    const container = screen.container;
++    // An empty composer has no first transaction; the numbers arrive with its first resize.
++    await vi.waitFor(() => expect(container.querySelector(".vim-line-number")).not.toBeNull());
++    const number = container.querySelector(".vim-line-number")!.getBoundingClientRect();
++    const placeholderText = document.createRange();
++    placeholderText.selectNodeContents(
++      [...container.querySelectorAll("div")].find(
++        (element) => element.textContent === "Ask anything",
++      )!,
++    );
++    const placeholder = placeholderText.getBoundingClientRect();
++    expect(number.right).toBeLessThanOrEqual(placeholder.left);
++    expect(Math.abs(number.top - placeholder.top)).toBeLessThan(2);
++  });
++
++  it("starts typed text after the numbers too", async () => {
++    await using screen = await mount("thread-a", "hello");
++    const number = screen.container.querySelector(".vim-line-number")!.getBoundingClientRect();
++    const paragraph = screen.container.querySelector(".tiptap p")!;
++    const range = document.createRange();
++    range.selectNodeContents(paragraph);
++    expect(number.right).toBeLessThanOrEqual(range.getBoundingClientRect().left);
++  });
++});

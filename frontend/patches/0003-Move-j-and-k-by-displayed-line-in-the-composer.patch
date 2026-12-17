@@ -1,0 +1,202 @@
+From 3949a555194a53ef4c5cffdf84c8ddd7c4675ff7 Mon Sep 17 00:00:00 2001
+From: TroyOwens0493 <147565176+TroyOwens0493@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 13:37:54 -0700
+Subject: [PATCH 3/3] Move j and k by displayed line in the composer
+
+A wrapped paragraph's lines count as lines, as with gj and gk, so j and k
+walk through long messages instead of jumping to the next paragraph. The
+x position carries across presses, and lines scrolled out of the
+composer's view are found too. Visual-line mode and operators such as dj
+still use whole lines.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ apps/web/src/vim/composerVim.browser.test.ts |  30 ++++++
+ apps/web/src/vim/composerVim.ts              | 103 +++++++++++++++++++
+ 2 files changed, 133 insertions(+)
+
+diff --git a/apps/web/src/vim/composerVim.browser.test.ts b/apps/web/src/vim/composerVim.browser.test.ts
+index cfab1eca..b369080e 100644
+--- a/apps/web/src/vim/composerVim.browser.test.ts
++++ b/apps/web/src/vim/composerVim.browser.test.ts
+@@ -245,6 +245,36 @@ describe("mappings from remap.lua", () => {
+     expect(editor.state.doc.textBetween(from, to, "\n")).toBe("b\nc");
+   });
+ 
++  it.each([
++    ["fully shown", ""],
++    ["scrolled, as in the composer's capped height", "max-height: 2lh; overflow-y: auto;"],
++  ])("j and k move through a wrapped paragraph one displayed line at a time, %s", (_, clip) => {
++    using editor = makeEditor("alpha beta gamma delta epsilon zeta eta theta iota kappa\nnext");
++    editor.view.dom.style.width = "12ch";
++    const container = editor.view.dom.parentElement!;
++    container.style.cssText = clip;
++    if (clip) expect(container.scrollHeight).toBeGreaterThan(container.clientHeight * 2);
++    caretAt(editor, "alpha");
++    press(editor, "<Esc>");
++    const top = () => editor.view.coordsAtPos(editor.state.selection.head, 1).top;
++    const inFirstParagraph = () => editor.state.selection.head < text(editor).indexOf("next");
++    const firstTop = top();
++    const tops = [firstTop];
++    while (inFirstParagraph() && tops.length < 20) {
++      press(editor, "j");
++      tops.push(top());
++    }
++    // Several presses stayed in the wrapped paragraph, each a line lower than the last.
++    expect(tops.length).toBeGreaterThan(3);
++    expect(tops.every((value, index) => index === 0 || value > tops[index - 1]!)).toBe(true);
++    expect(
++      editor.state.doc.textBetween(editor.state.selection.head, editor.state.selection.head + 1),
++    ).toBe("n");
++    for (let index = 1; index < tops.length; index++) press(editor, "k");
++    expect(top()).toBe(firstTop);
++    expect(editor.state.selection.head).toBe(1);
++  });
++
+   it("nr and pr go to the next and previous search match", () => {
+     using editor = makeEditor("x one x two x");
+     caretAt(editor, "one");
+diff --git a/apps/web/src/vim/composerVim.ts b/apps/web/src/vim/composerVim.ts
+index 772ff752..e70550bf 100644
+--- a/apps/web/src/vim/composerVim.ts
++++ b/apps/web/src/vim/composerVim.ts
+@@ -13,8 +13,10 @@ import {
+   type RegisterTarget,
+ } from "./vendor/clipboard";
+ import { pasteAfter, pasteBefore } from "./vendor/commands";
++import { motionDown, motionUp } from "./vendor/motions";
+ import { createVimPlugin, vimPluginKey } from "./vendor/state";
+ import type { VimState } from "./vendor/types";
++import { lineEndAt, lineStartAt } from "./vendor/utils";
+ import { getVisualRange, updateVisualSelection } from "./vendor/visual";
+ import "./vendor/vim-mode.css";
+ 
+@@ -48,6 +50,9 @@ const NORMAL_MAPPINGS: Readonly<Record<string, Mapping>> = {
+   [`${LEADER}d`]: (context) => runWithRegister(context, "blackhole", "d"),
+   // vim.keymap.set("n", "Q", "<nop>")
+   Q: () => {},
++  // Wrapped lines count as lines, like `gj` and `gk`.
++  j: (context) => moveByDisplayLine(context, 1),
++  k: (context) => moveByDisplayLine(context, -1),
+ };
+ 
+ const VISUAL_MAPPINGS: Readonly<Record<string, Mapping>> = {
+@@ -64,6 +69,8 @@ const VISUAL_MAPPINGS: Readonly<Record<string, Mapping>> = {
+   // unnamed register and P leaves the register alone.
+   p: (context) => replaceSelection(context, "unnamed"),
+   P: (context) => replaceSelection(context, "blackhole"),
++  j: (context) => moveByDisplayLine(context, 1),
++  k: (context) => moveByDisplayLine(context, -1),
+ };
+ 
+ /** Keys typed toward a multi-key mapping, per editor. */
+@@ -176,6 +183,101 @@ function moveSelectedLines({ view, vim }: MappingContext, direction: 1 | -1) {
+   view.dispatch(updateVisualSelection(view.state, view.state.tr, vim, vim.visualHead));
+ }
+ 
++/** The x that consecutive j and k presses return to, like vim's `curswant`. */
++const goalXByVim = new WeakMap<VimState, number>();
++
++/** In normal mode the cursor sits on a character, not after a line's last one. */
++function onCharacter(state: EditorState, pos: number): number {
++  const end = lineEndAt(state, pos);
++  return pos === end && end > lineStartAt(state, pos) ? end - 1 : pos;
++}
++
++/**
++ * Walks `from` toward `to` and returns the position nearest `goalX` on the first displayed line
++ * past `beyondTop`. Measuring positions, not hit-testing points, also finds lines scrolled out of view.
++ */
++function nearestOnNextLine(
++  view: EditorView,
++  from: number,
++  to: number,
++  beyondTop: number,
++  goalX: number,
++): number | null {
++  const step = to >= from ? 1 : -1;
++  let lineTop: number | null = null;
++  let best: number | null = null;
++  let bestDistance = Infinity;
++  for (let pos = from; step === 1 ? pos <= to : pos >= to; pos += step) {
++    const { top, left } = view.coordsAtPos(pos, 1);
++    if (step === 1 ? top <= beyondTop + 1 : top >= beyondTop - 1) continue;
++    if (lineTop === null) lineTop = top;
++    else if (Math.abs(top - lineTop) > 1) break;
++    const distance = Math.abs(left - goalX);
++    if (distance < bestDistance) {
++      best = pos;
++      bestDistance = distance;
++    }
++  }
++  return best;
++}
++
++/**
++ * The position one displayed line below (1) or above (-1) `pos`, nearest `goalX`. Past a
++ * paragraph's first or last displayed line, it enters the neighbouring paragraph's nearest line.
++ */
++function displayLineTarget(view: EditorView, pos: number, direction: 1 | -1, goalX: number) {
++  const { state } = view;
++  const { top } = view.coordsAtPos(pos, 1);
++  const within =
++    direction === 1
++      ? nearestOnNextLine(view, pos + 1, lineEndAt(state, pos), top, goalX)
++      : nearestOnNextLine(view, pos - 1, lineStartAt(state, pos), top, goalX);
++  if (within !== null) return within;
++  const next = direction === 1 ? motionDown(state, pos) : motionUp(state, pos);
++  if (next === pos) return pos;
++  const start = lineStartAt(state, next);
++  const end = lineEndAt(state, next);
++  const entered =
++    direction === 1
++      ? nearestOnNextLine(view, start, end, -Infinity, goalX)
++      : nearestOnNextLine(view, end, start, Infinity, goalX);
++  return entered ?? next;
++}
++
++function moveByDisplayLine({ view, vim, feed }: MappingContext, direction: 1 | -1) {
++  const key = direction === 1 ? "j" : "k";
++  // Visual-line mode selects whole lines, so it moves by them.
++  if (vim.mode === "visual-line") {
++    feed(key);
++    return;
++  }
++  const start =
++    vim.mode === "visual" && vim.visualHead !== null ? vim.visualHead : view.state.selection.head;
++  let target = start;
++  try {
++    const goalX = goalXByVim.get(vim) ?? view.coordsAtPos(start, 1).left;
++    goalXByVim.set(vim, goalX);
++    for (let step = 0; step < (vim.count ?? 1); step++) {
++      target = displayLineTarget(view, target, direction, goalX);
++    }
++  } catch {
++    // Without layout there are no displayed lines; move by whole lines.
++    feed(key);
++    return;
++  }
++  vim.count = null;
++  vim.goalColumn = null;
++  if (vim.mode === "visual") {
++    vim.visualHead = target;
++    view.dispatch(updateVisualSelection(view.state, view.state.tr, vim, target));
++    return;
++  }
++  const pos = onCharacter(view.state, target);
++  view.dispatch(
++    view.state.tr.setSelection(TextSelection.create(view.state.doc, pos)).scrollIntoView(),
++  );
++}
++
+ /** Visual p, P and `"_dP`: replace the selection with the unnamed register. */
+ function replaceSelection({ view, vim, feed }: MappingContext, replacedTextTarget: RegisterTarget) {
+   const register = getLastInternalClipboardContent();
+@@ -224,6 +326,7 @@ function createMappingHandler() {
+     };
+ 
+     if (event.isComposing || event.keyCode === 229) return false;
++    if (event.key !== "j" && event.key !== "k") goalXByVim.delete(vim);
+     const mappings = mappingsFor(vim);
+     if (mappings === null || vim.searchActive) return finish(next(event));
+     if (MODIFIER_KEYS.has(event.key)) return false;

@@ -99,6 +99,8 @@ app with vim editing in the composer, kept here as patches on the release in
 - My `remap.lua` keymaps that apply to text: leader is Space, `<C-c>`, `J`,
   `nr`/`pr`, `<C-d>`/`<C-u>` centering, `Q`, visual `J`/`K`, `<leader>y`/`Y`,
   `<leader>d`, and visual `<leader>p`. Multi-key maps wait 1 s, like `timeoutlen`.
+- `j` and `k` move by the line as displayed, so each wrapped line of a long
+  message is a line (like `gj`/`gk`). Visual-line mode and `dj`/`dk` use whole lines.
 - Registers work as in my nvim, which doesn't set `clipboard=unnamedplus`:
   `y`/`d`/`p` use vim's own register, and only `<leader>y` writes the system clipboard.
 - The composer starts in insert mode, and goes back to it after a send. Enter

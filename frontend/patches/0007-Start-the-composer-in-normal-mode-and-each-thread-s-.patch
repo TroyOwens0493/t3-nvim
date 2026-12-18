@@ -1,7 +1,7 @@
 From 0bfada7904a0c89ca4fa912095ddb1e241ca9b53 Mon Sep 17 00:00:00 2001
 From: TroyOwens0493 <147565176+TroyOwens0493@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 14:50:38 -0700
-Subject: [PATCH 07/11] Start the composer in normal mode, and each thread's
+Subject: [PATCH 07/12] Start the composer in normal mode, and each thread's
  draft too
 
 The composer opens in normal mode, as nvim does, and switching threads

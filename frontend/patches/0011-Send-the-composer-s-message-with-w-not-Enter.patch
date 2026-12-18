@@ -1,7 +1,7 @@
 From d4672a3fc45c2d15d83236a75563144eda08df81 Mon Sep 17 00:00:00 2001
 From: TroyOwens0493 <147565176+TroyOwens0493@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 16:04:56 -0700
-Subject: [PATCH 11/11] Send the composer's message with :w, not Enter
+Subject: [PATCH 11/12] Send the composer's message with :w, not Enter
 
 Enter never sends from the vim composer: in insert mode it adds a line,
 and in normal and visual mode it moves to the next line, as vim's <CR>.

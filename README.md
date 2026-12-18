@@ -110,7 +110,10 @@ app with vim editing in the composer, kept here as patches on the release in
   insert mode; other keys keep T3's type-anywhere, and motions need focus.
   Escape in normal mode, with nothing to cancel, still stops the agent.
 - Enter never sends: it adds a line in insert mode and moves down a line in
-  normal mode. `:w` sends the message; other `:` commands report E492.
+  normal mode. `:w` sends the message and `:q` stops the agent; other `:`
+  commands report E492.
+- `~` switches case, which vim-prosemirror lacks: `[count]~` in normal mode,
+  or the selection in visual mode.
 
 ### Set up a machine
 

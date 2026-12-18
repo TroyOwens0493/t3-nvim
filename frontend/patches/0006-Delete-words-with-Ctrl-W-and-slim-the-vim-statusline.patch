@@ -1,7 +1,7 @@
 From b7ecb67b720faf414ca55c6968f1d503688acf7b Mon Sep 17 00:00:00 2001
 From: TroyOwens0493 <147565176+TroyOwens0493@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 14:40:48 -0700
-Subject: [PATCH 06/11] Delete words with Ctrl-W and slim the vim statusline to
+Subject: [PATCH 06/12] Delete words with Ctrl-W and slim the vim statusline to
  one row
 
 In insert mode, Ctrl-W deletes the spaces before the cursor and one run

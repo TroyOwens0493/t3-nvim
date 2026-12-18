@@ -1,0 +1,373 @@
+From 9cb2e7ece803551f024eafbebb888ce453a93384 Mon Sep 17 00:00:00 2001
+From: TroyOwens0493 <147565176+TroyOwens0493@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 15:25:27 -0700
+Subject: [PATCH 12/12] Stop the agent with :q, switch case with ~, and append
+ after a line's end
+
+:q stops the agent as the stop button does, when a turn can be stopped.
+~ switches the case of [count] characters under the cursor, or of a visual
+selection; vim-prosemirror had no ~. A normal-mode cursor past a line's
+end, such as a draft's, is drawn on and counts as on the last character,
+so a moves past it as in nvim.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../components/ComposerPromptEditorTiptap.tsx | 11 ++-
+ apps/web/src/components/chat/ChatComposer.tsx |  5 ++
+ apps/web/src/vim/composerVim.browser.test.ts  | 58 +++++++++++++--
+ apps/web/src/vim/composerVim.ts               | 72 ++++++++++++++++++-
+ apps/web/src/vim/vendor/README.md             |  3 +-
+ apps/web/src/vim/vendor/state.ts              | 12 +++-
+ 6 files changed, 149 insertions(+), 12 deletions(-)
+
+diff --git a/apps/web/src/components/ComposerPromptEditorTiptap.tsx b/apps/web/src/components/ComposerPromptEditorTiptap.tsx
+index 0c0fa995..18a56b93 100644
+--- a/apps/web/src/components/ComposerPromptEditorTiptap.tsx
++++ b/apps/web/src/components/ComposerPromptEditorTiptap.tsx
+@@ -5,6 +5,7 @@ import {
+   isVimInsertCommand,
+   runVimInsertCommand,
+   setVimMode,
++  setVimQuitHandler,
+   setVimWriteHandler,
+   vimComposerSettings,
+   vimTakesEnter,
+@@ -250,6 +251,8 @@ export interface ComposerPromptEditorProps {
+   onCitationSubmitAndSend?: () => boolean;
+   /** Sends the message for vim's `:w`. */
+   onVimWrite?: (() => void) | undefined;
++  /** Stops the agent for vim's `:q`. */
++  onVimQuit?: (() => void) | undefined;
+   /** Saves unsaved citation text into draftKey's replacedValue when a rewrite or draft switch replaces the document. */
+   onCitationDraftSave?: (replacedValue: string, savedValue: string, draftKey: string) => void;
+   /** Stored draft accessors so citation-comment dictation survives switching threads. */
+@@ -1278,6 +1281,7 @@ function ComposerPromptEditorTiptapInner(
+     onPageScrollRelease,
+     onCitationSubmitAndSend,
+     onVimWrite,
++    onVimQuit,
+     onCitationDraftSave,
+     citationVoiceDraft,
+     onPaste,
+@@ -1296,6 +1300,7 @@ function ComposerPromptEditorTiptapInner(
+     onVisibleSelectionChange,
+     onCommandKeyDown,
+     onVimWrite,
++    onVimQuit,
+     isPathQueryActive,
+     importContextFragment,
+   }));
+@@ -1958,9 +1963,11 @@ function ComposerPromptEditorTiptapInner(
+     if (editor) return installSteadyIdleCaret(editor);
+   }, [editor]);
+ 
+-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- gives vim's :w this composer's send, read when :w runs
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- gives vim's :w and :q this composer's send and stop, read when they run
+   useEffect(() => {
+-    if (editor) setVimWriteHandler(editor.view, () => readCallbacks().onVimWrite?.());
++    if (!editor) return;
++    setVimWriteHandler(editor.view, () => readCallbacks().onVimWrite?.());
++    setVimQuitHandler(editor.view, () => readCallbacks().onVimQuit?.());
+   }, [editor, readCallbacks]);
+ 
+   const resumeEditingFocusRef = useRef(false);
+diff --git a/apps/web/src/components/chat/ChatComposer.tsx b/apps/web/src/components/chat/ChatComposer.tsx
+index f342b185..4e15a94a 100644
+--- a/apps/web/src/components/chat/ChatComposer.tsx
++++ b/apps/web/src/components/chat/ChatComposer.tsx
+@@ -3621,6 +3621,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+       { fromShortcut: true },
+     ),
+   );
++  // Vim's :q stops the agent, as the stop button does.
++  const quitFromVimStable = useStableCallback(() => {
++    if (canInterrupt) onInterrupt();
++  });
+   const isPathQueryActiveStable = useStableCallback(
+     () => resolveActiveComposerTrigger().trigger?.kind === "path",
+   );
+@@ -4811,6 +4815,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+                       onChange={onPromptChangeStable}
+                       onCommandKeyDown={onComposerCommandKeyStable}
+                       onVimWrite={sendFromVimStable}
++                      onVimQuit={quitFromVimStable}
+                       onPageScrollKeyDown={onPageScrollKeyDown}
+                       onPageScrollKeyUp={onPageScrollKeyUp}
+                       onPageScrollRelease={onPageScrollRelease}
+diff --git a/apps/web/src/vim/composerVim.browser.test.ts b/apps/web/src/vim/composerVim.browser.test.ts
+index 9388bd9d..0fdf547b 100644
+--- a/apps/web/src/vim/composerVim.browser.test.ts
++++ b/apps/web/src/vim/composerVim.browser.test.ts
+@@ -9,6 +9,7 @@ import { buildDocJson, ComposerListExtensions } from "../composer-rich-text-doc"
+ import {
+   ComposerVimExtension,
+   setVimMode,
++  setVimQuitHandler,
+   setVimWriteHandler,
+   vimComposerSettings,
+ } from "./composerVim";
+@@ -159,6 +160,15 @@ describe("modes", () => {
+     expect(editor.state.selection.head).toBe(lastChar);
+   });
+ 
++  it("appends after the last character with a when the cursor was placed past the line's end", () => {
++    using editor = makeEditor("abc");
++    caretAt(editor, "c", 1);
++    expect(editor.view.dom.querySelector(".vim-block-cursor")?.textContent).toBe("c");
++    press(editor, "a");
++    expect(mode(editor)).toBe("insert");
++    expect(editor.state.selection.head).toBe(4);
++  });
++
+   it("moves left on Backspace in normal mode instead of deleting", () => {
+     using editor = makeEditor("abc");
+     caretAt(editor, "c");
+@@ -168,6 +178,33 @@ describe("modes", () => {
+   });
+ });
+ 
++describe("~", () => {
++  it("switches the case of [count] characters and stops on the line's last one", () => {
++    using editor = makeEditor("abC d\nnext");
++    caretAt(editor, "abC");
++    press(editor, "~");
++    expect(text(editor)).toBe("AbC d\nnext");
++    press(editor, "2~");
++    expect(text(editor)).toBe("ABc d\nnext");
++    press(editor, "9~");
++    expect(text(editor)).toBe("ABc D\nnext");
++    expect(
++      editor.state.doc.textBetween(editor.state.selection.head, editor.state.selection.head + 1),
++    ).toBe("D");
++  });
++
++  it("switches the case of a visual selection and returns to normal mode at its start", () => {
++    using editor = makeEditor("hello World");
++    caretAt(editor, "lo");
++    press(editor, "vee~");
++    expect(text(editor)).toBe("helLO wORLD");
++    expect(mode(editor)).toBe("normal");
++    expect(
++      editor.state.doc.textBetween(editor.state.selection.head, editor.state.selection.head + 1),
++    ).toBe("L");
++  });
++});
++
+ describe("insert-mode <C-w>", () => {
+   it.each([
+     ["hello world", "world", "hello "],
+@@ -178,7 +215,7 @@ describe("insert-mode <C-w>", () => {
+   ])("deletes the word before the cursor in %j", (value, endOf, expected) => {
+     using editor = makeEditor(value);
+     caretAt(editor, endOf, endOf.length);
+-    const [, event] = press(editor, "i<C-w>");
++    const [, event] = press(editor, "A<C-w>");
+     expect(text(editor)).toBe(expected);
+     expect(event!.defaultPrevented).toBe(true);
+     expect(mode(editor)).toBe("insert");
+@@ -194,7 +231,7 @@ describe("insert-mode <C-w>", () => {
+   it("deletes word after word", () => {
+     using editor = makeEditor("a quick brown fox");
+     caretAt(editor, "fox", 3);
+-    press(editor, "i<C-w><C-w>");
++    press(editor, "A<C-w><C-w>");
+     expect(text(editor)).toBe("a quick ");
+   });
+ 
+@@ -354,9 +391,22 @@ describe("the : command line", () => {
+     editor.view.focus();
+     const write = vi.fn();
+     setVimWriteHandler(editor.view, write);
+-    press(editor, ":q<CR>");
++    press(editor, ":e<CR>");
+     expect(write).not.toHaveBeenCalled();
+-    expect(readVimStatus()?.message).toBe("E492: Not an editor command: q");
++    expect(readVimStatus()?.message).toBe("E492: Not an editor command: e");
++  });
++
++  it("stops the agent with :q<CR>", () => {
++    using editor = makeEditor("hello");
++    editor.view.focus();
++    const write = vi.fn();
++    const quit = vi.fn();
++    setVimWriteHandler(editor.view, write);
++    setVimQuitHandler(editor.view, quit);
++    press(editor, ":q<CR>");
++    expect(quit).toHaveBeenCalledTimes(1);
++    expect(write).not.toHaveBeenCalled();
++    expect(text(editor)).toBe("hello");
+   });
+ 
+   it("closes on Escape, and on Backspace past the colon", () => {
+diff --git a/apps/web/src/vim/composerVim.ts b/apps/web/src/vim/composerVim.ts
+index c642c5b3..2a30f1e2 100644
+--- a/apps/web/src/vim/composerVim.ts
++++ b/apps/web/src/vim/composerVim.ts
+@@ -39,11 +39,17 @@ const commandLineByVim = new WeakMap<VimState, string>();
+ 
+ /** What `:w` runs for each composer: sending its message. */
+ const writeHandlers = new WeakMap<EditorView, () => void>();
++/** What `:q` runs for each composer: stopping the agent. */
++const quitHandlers = new WeakMap<EditorView, () => void>();
+ 
+ export function setVimWriteHandler(view: EditorView, write: () => void): void {
+   writeHandlers.set(view, write);
+ }
+ 
++export function setVimQuitHandler(view: EditorView, quit: () => void): void {
++  quitHandlers.set(view, quit);
++}
++
+ /** `vim.g.mapleader = " "` */
+ const LEADER = " ";
+ /** nvim's default `timeoutlen`; the config doesn't change it. */
+@@ -77,6 +83,8 @@ const NORMAL_MAPPINGS: Readonly<Record<string, Mapping>> = {
+   // Wrapped lines count as lines, like `gj` and `gk`.
+   j: (context) => moveByDisplayLine(context, 1),
+   k: (context) => moveByDisplayLine(context, -1),
++  // vim-prosemirror has no ~.
++  "~": switchCaseUnderCursor,
+ };
+ 
+ const VISUAL_MAPPINGS: Readonly<Record<string, Mapping>> = {
+@@ -95,6 +103,7 @@ const VISUAL_MAPPINGS: Readonly<Record<string, Mapping>> = {
+   P: (context) => replaceSelection(context, "blackhole"),
+   j: (context) => moveByDisplayLine(context, 1),
+   k: (context) => moveByDisplayLine(context, -1),
++  "~": switchCaseOfSelection,
+ };
+ 
+ /** Keys typed toward a multi-key mapping, per editor. */
+@@ -302,6 +311,52 @@ function moveByDisplayLine({ view, vim, feed }: MappingContext, direction: 1 | -
+   );
+ }
+ 
++/** Switches the case of the text from `from` to `to`; chips and other non-text nodes stay as they are. */
++function switchCase(state: EditorState, from: number, to: number) {
++  const tr = state.tr;
++  state.doc.nodesBetween(from, to, (node, pos) => {
++    if (!node.isText) return;
++    const start = Math.max(from, pos);
++    const end = Math.min(to, pos + node.nodeSize);
++    const text = node.text!.slice(start - pos, end - pos);
++    let switched = "";
++    for (const char of text) {
++      const upper = char.toUpperCase();
++      switched += char === upper ? char.toLowerCase() : upper;
++    }
++    if (switched === text) return;
++    tr.replaceWith(
++      tr.mapping.map(start),
++      tr.mapping.map(end),
++      state.schema.text(switched, node.marks),
++    );
++  });
++  return tr;
++}
++
++/** Normal `~`: switches the case of [count] characters and moves past them, staying on the line. */
++function switchCaseUnderCursor({ view, vim }: MappingContext) {
++  const { state } = view;
++  const from = state.selection.head;
++  const lineEnd = lineEndAt(state, from);
++  const to = Math.min(from + (vim.count ?? 1), lineEnd);
++  vim.count = null;
++  if (from >= to) return;
++  const tr = switchCase(state, from, to);
++  const next = Math.min(tr.mapping.map(to), tr.mapping.map(lineEnd) - 1);
++  view.dispatch(tr.setSelection(TextSelection.create(tr.doc, next)).scrollIntoView());
++}
++
++/** Visual `~`: switches the case of the selection and returns to normal mode at its start. */
++function switchCaseOfSelection({ view, vim, feed }: MappingContext) {
++  const range = getVisualRange(view.state, vim);
++  if (!range) return;
++  feed("Escape");
++  const tr = switchCase(view.state, range.from, range.to);
++  const start = tr.doc.resolve(tr.mapping.map(range.from, -1));
++  view.dispatch(tr.setSelection(TextSelection.near(start)).scrollIntoView());
++}
++
+ /** Visual p, P and `"_dP`: replace the selection with the unnamed register. */
+ function replaceSelection({ view, vim, feed }: MappingContext, replacedTextTarget: RegisterTarget) {
+   const register = getLastInternalClipboardContent();
+@@ -359,6 +414,14 @@ function deleteWordBefore(view: EditorView): boolean {
+   return true;
+ }
+ 
++function keepCursorOnCharacter(view: EditorView) {
++  const { selection } = view.state;
++  if (!selection.empty) return;
++  const pos = onCharacter(view.state, selection.head);
++  if (pos === selection.head) return;
++  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, pos)));
++}
++
+ function createMappingHandler() {
+   return function handleVimKeyDown(
+     view: EditorView,
+@@ -402,6 +465,8 @@ function createMappingHandler() {
+       return false;
+     }
+ 
++    // A cursor placed past a line's end, such as a draft's, counts as on its last character.
++    if (vim.mode === "normal") keepCursorOnCharacter(view);
+     const idle = isIdle(vim);
+     const pending = pendingFor(vim);
+     if (event.ctrlKey) {
+@@ -517,13 +582,14 @@ export function vimTakesEnter(state: EditorState): boolean {
+   return mode === "normal" || mode === "visual" || mode === "visual-line";
+ }
+ 
+-/** Runs a `:` command. `:w` sends the message; there is nothing else to write. */
++/** Runs a `:` command. `:w` sends the message and `:q` stops the agent. */
+ function runExCommand(view: EditorView, vim: VimState, command: string) {
+   const name = command.trim();
+   if (name === "") return;
+-  if (name === "w") {
++  const handler = name === "w" ? writeHandlers : name === "q" ? quitHandlers : null;
++  if (handler) {
+     vim.statusMessage = "";
+-    writeHandlers.get(view)?.();
++    handler.get(view)?.();
+     return;
+   }
+   vim.statusMessage = `E492: Not an editor command: ${name}`;
+diff --git a/apps/web/src/vim/vendor/README.md b/apps/web/src/vim/vendor/README.md
+index 958d3540..5fecbe34 100644
+--- a/apps/web/src/vim/vendor/README.md
++++ b/apps/web/src/vim/vendor/README.md
+@@ -17,7 +17,8 @@ Changes from upstream, each marked `t3-nvim:` in the code:
+ - `state.ts`: `createVimPlugin` takes options for the starting mode and a
+   key handler that runs first, for the mappings in `../composerVim.ts`. Text
+   input outside insert and replace mode (input methods, macOS press-and-hold)
+-  is dropped.
++  is dropped. A normal-mode cursor past a line's end is drawn on its last
++  character.
+ - `vim-mode.css`: colors come from the app's theme variables.
+ - Removed `index.ts` and `tiptap.ts`; `../composerVim.ts` replaces them.
+ - Each `.ts` file starts with `// @ts-nocheck`, and the folder is excluded from
+diff --git a/apps/web/src/vim/vendor/state.ts b/apps/web/src/vim/vendor/state.ts
+index c33a209b..6987b4de 100644
+--- a/apps/web/src/vim/vendor/state.ts
++++ b/apps/web/src/vim/vendor/state.ts
+@@ -172,9 +172,17 @@ export function createVimPlugin(
+             }
+             if ($pos.depth > 0) {
+               const lineEnd = $pos.end($pos.depth)
+-              if (cursorPos < lineEnd) {
++              // t3-nvim: normal mode draws a cursor past a line's end on its last
++              // character, where the next key puts it.
++              const drawnPos =
++                vimState.mode === 'normal' &&
++                cursorPos === lineEnd &&
++                lineEnd > $pos.start($pos.depth)
++                  ? lineEnd - 1
++                  : cursorPos
++              if (drawnPos < lineEnd) {
+                 decorations.push(
+-                  Decoration.inline(cursorPos, cursorPos + 1, {
++                  Decoration.inline(drawnPos, drawnPos + 1, {
+                     class: 'vim-block-cursor',
+                   }),
+                 )

@@ -1,7 +1,7 @@
-From 0b806d22ebd8a132a230b2a2e265f18353f366d6 Mon Sep 17 00:00:00 2001
+From a90311d63fe8bfd22bc856751ce61f92463d7010 Mon Sep 17 00:00:00 2001
 From: TroyOwens0493 <147565176+TroyOwens0493@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 13:28:58 -0700
-Subject: [PATCH 02/13] Keep the composer in normal mode while editing
+Subject: [PATCH 02/14] Keep the composer in normal mode while editing
 
 Text from input methods and macOS press-and-hold no longer types in
 normal or visual mode. Only a thread switch, a send clearing the draft, or
@@ -19,11 +19,11 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  5 files changed, 80 insertions(+), 7 deletions(-)
 
 diff --git a/apps/web/src/components/ComposerPromptEditorTiptap.tsx b/apps/web/src/components/ComposerPromptEditorTiptap.tsx
-index 20241deb..69d4fd62 100644
+index 8aae0d3d..f25642ea 100644
 --- a/apps/web/src/components/ComposerPromptEditorTiptap.tsx
 +++ b/apps/web/src/components/ComposerPromptEditorTiptap.tsx
-@@ -2073,9 +2073,11 @@ function ComposerPromptEditorTiptapInner(
-     if (!initialSelection && previousSnapshot.value === value && !isFocused) return;
+@@ -2323,9 +2323,11 @@ function ComposerPromptEditorTiptapInner(
+     };
  
      isApplyingControlledUpdateRef.current = true;
 -    // New content from outside (a send clearing the draft, another thread's draft, text typed

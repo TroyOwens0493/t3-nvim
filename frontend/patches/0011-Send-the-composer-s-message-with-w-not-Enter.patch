@@ -1,7 +1,7 @@
-From d4672a3fc45c2d15d83236a75563144eda08df81 Mon Sep 17 00:00:00 2001
+From 4be69896f46cbb47c590c9c14303fef03116775e Mon Sep 17 00:00:00 2001
 From: TroyOwens0493 <147565176+TroyOwens0493@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 16:04:56 -0700
-Subject: [PATCH 11/13] Send the composer's message with :w, not Enter
+Subject: [PATCH 11/14] Send the composer's message with :w, not Enter
 
 Enter never sends from the vim composer: in insert mode it adds a line,
 and in normal and visual mode it moves to the next line, as vim's <CR>.
@@ -22,10 +22,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  7 files changed, 218 insertions(+), 27 deletions(-)
 
 diff --git a/apps/web/src/components/ComposerPromptEditorTiptap.tsx b/apps/web/src/components/ComposerPromptEditorTiptap.tsx
-index e1e208b9..0c0fa995 100644
+index 646e379a..1cf1704e 100644
 --- a/apps/web/src/components/ComposerPromptEditorTiptap.tsx
 +++ b/apps/web/src/components/ComposerPromptEditorTiptap.tsx
-@@ -1,11 +1,13 @@
+@@ -2,11 +2,13 @@ import "../composer-markdown-math";
  import { useNativeFileDrag } from "../useNativeFileDrag";
  import {
    ComposerVimExtension,
@@ -41,7 +41,7 @@ index e1e208b9..0c0fa995 100644
  } from "../vim/composerVim";
  import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
  import { useAtomValue } from "@effect/atom-react";
-@@ -246,6 +248,8 @@ export interface ComposerPromptEditorProps {
+@@ -268,6 +270,8 @@ export interface ComposerPromptEditorProps {
    onPageScrollKeyUp?: (key: string) => void;
    onPageScrollRelease?: () => void;
    onCitationSubmitAndSend?: () => boolean;
@@ -50,7 +50,7 @@ index e1e208b9..0c0fa995 100644
    /** Saves unsaved citation text into draftKey's replacedValue when a rewrite or draft switch replaces the document. */
    onCitationDraftSave?: (replacedValue: string, savedValue: string, draftKey: string) => void;
    /** Stored draft accessors so citation-comment dictation survives switching threads. */
-@@ -1273,6 +1277,7 @@ function ComposerPromptEditorTiptapInner(
+@@ -1397,6 +1401,7 @@ function ComposerPromptEditorTiptapInner(
      onPageScrollKeyUp,
      onPageScrollRelease,
      onCitationSubmitAndSend,
@@ -58,15 +58,15 @@ index e1e208b9..0c0fa995 100644
      onCitationDraftSave,
      citationVoiceDraft,
      onPaste,
-@@ -1290,6 +1295,7 @@ function ComposerPromptEditorTiptapInner(
-     onChange,
-     onVisibleSelectionChange,
+@@ -1417,6 +1422,7 @@ function ComposerPromptEditorTiptapInner(
      onCommandKeyDown,
+     onPageScrollKeyDown,
+     onPageScrollRelease,
 +    onVimWrite,
      isPathQueryActive,
      importContextFragment,
    }));
-@@ -1587,8 +1593,10 @@ function ComposerPromptEditorTiptapInner(
+@@ -1764,8 +1770,10 @@ function ComposerPromptEditorTiptapInner(
            },
          },
          handleKeyDown: (view, event) => {
@@ -76,10 +76,10 @@ index e1e208b9..0c0fa995 100644
 +          if (isVimCommandLineActive(view.state)) return false;
 +          // Outside insert mode Enter is vim's motion, never a new line or a send.
 +          if (event.key === "Enter" && vimTakesEnter(view.state)) return false;
-           // In a right-to-left line the start is on the right.
-           const backArrow = caretLineDirection(view.state) === "rtl" ? "ArrowRight" : "ArrowLeft";
-           const boundary = event.metaKey
-@@ -1950,6 +1958,11 @@ function ComposerPromptEditorTiptapInner(
+           if (isTimelineScrollKey(event.key)) {
+             const { onPageScrollKeyDown, onPageScrollRelease } = readCallbacks();
+             const key = getTimelinePageScrollKey({
+@@ -2164,6 +2172,11 @@ function ComposerPromptEditorTiptapInner(
      if (editor) return installSteadyIdleCaret(editor);
    }, [editor]);
  
@@ -91,7 +91,7 @@ index e1e208b9..0c0fa995 100644
    const resumeEditingFocusRef = useRef(false);
    // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- preserves native selection focus across temporarily making the editor read-only for dictation
    useEffect(() => {
-@@ -2084,7 +2097,7 @@ function ComposerPromptEditorTiptapInner(
+@@ -2334,7 +2347,7 @@ function ComposerPromptEditorTiptapInner(
      isApplyingControlledUpdateRef.current = true;
      // Each thread's draft opens in normal mode. Text typed while the composer lacked focus has
      // already gone in, so the next keys keep typing. Echoes of the user's own edits keep the mode.
@@ -101,10 +101,10 @@ index e1e208b9..0c0fa995 100644
        setVimMode(editor.state, "insert");
      }
 diff --git a/apps/web/src/components/chat/ChatComposer.tsx b/apps/web/src/components/chat/ChatComposer.tsx
-index 770e647d..f342b185 100644
+index 710a57fc..b56ff225 100644
 --- a/apps/web/src/components/chat/ChatComposer.tsx
 +++ b/apps/web/src/components/chat/ChatComposer.tsx
-@@ -206,6 +206,7 @@ import {
+@@ -223,6 +223,7 @@ import {
    type ComposerPromptEditorHandle,
    ComposerPromptEditorTiptap as ComposerPromptEditor,
  } from "../ComposerPromptEditorTiptap";
@@ -112,7 +112,7 @@ index 770e647d..f342b185 100644
  import {
    ComposerContextActionsContext,
    composerContextRecordsFromDraft,
-@@ -3020,6 +3021,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -3203,6 +3204,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
        keybindings,
        getShortcutContext,
        sendShortcut: settings.sendShortcut,
@@ -120,7 +120,7 @@ index 770e647d..f342b185 100644
        composerRichTextEnabled: settings.composerRichTextEnabled,
        routeKind,
        phase,
-@@ -3605,6 +3607,20 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -3795,6 +3797,20 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
    };
  
    const onComposerCommandKeyStable = useStableCallback(onComposerCommandKey);
@@ -141,19 +141,19 @@ index 770e647d..f342b185 100644
    const isPathQueryActiveStable = useStableCallback(
      () => resolveActiveComposerTrigger().trigger?.kind === "path",
    );
-@@ -4794,6 +4810,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
-                       className={cn(showMobilePendingAnswerActions && "max-sm:pb-12")}
-                       onChange={onPromptChangeStable}
-                       onCommandKeyDown={onComposerCommandKeyStable}
-+                      onVimWrite={sendFromVimStable}
-                       onPageScrollKeyDown={onPageScrollKeyDown}
-                       onPageScrollKeyUp={onPageScrollKeyUp}
-                       onPageScrollRelease={onPageScrollRelease}
+@@ -5165,6 +5181,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+                     className={cn(showMobilePendingAnswerActions && "max-sm:pb-12")}
+                     onChange={onPromptChangeStable}
+                     onCommandKeyDown={onComposerCommandKeyStable}
++                    onVimWrite={sendFromVimStable}
+                     onPageScrollKeyDown={onPageScrollKeyDown}
+                     onPageScrollKeyUp={onPageScrollKeyUp}
+                     onPageScrollRelease={onPageScrollRelease}
 diff --git a/apps/web/src/components/chat/composerCommandKey.ts b/apps/web/src/components/chat/composerCommandKey.ts
-index df01f11a..36e65935 100644
+index 8430972d..9648fa5f 100644
 --- a/apps/web/src/components/chat/composerCommandKey.ts
 +++ b/apps/web/src/components/chat/composerCommandKey.ts
-@@ -37,6 +37,8 @@ export function composerCommandKeyHandler(input: {
+@@ -40,6 +40,8 @@ export function composerCommandKeyHandler(input: {
    readonly keybindings: ChatComposerProps["keybindings"];
    readonly getShortcutContext: ChatComposerProps["getShortcutContext"];
    readonly sendShortcut: ChatComposerProps["settings"]["sendShortcut"];
@@ -162,7 +162,7 @@ index df01f11a..36e65935 100644
    readonly composerRichTextEnabled: ChatComposerProps["settings"]["composerRichTextEnabled"];
    readonly routeKind: ChatComposerProps["routeKind"];
    readonly phase: ChatComposerProps["phase"];
-@@ -95,6 +97,7 @@ export function composerCommandKeyHandler(input: {
+@@ -99,6 +101,7 @@ export function composerCommandKeyHandler(input: {
      keybindings,
      getShortcutContext,
      sendShortcut,
@@ -170,7 +170,7 @@ index df01f11a..36e65935 100644
      composerRichTextEnabled,
      routeKind,
      phase,
-@@ -229,7 +232,7 @@ export function composerCommandKeyHandler(input: {
+@@ -234,7 +237,7 @@ export function composerCommandKeyHandler(input: {
    };
  
    const onComposerCommandKey = (key: string, event: KeyboardEvent, isTaskItem = false) => {
@@ -179,15 +179,15 @@ index df01f11a..36e65935 100644
        event,
        keybindings,
        context: () => getShortcutContext(event.target),
-@@ -239,6 +242,8 @@ export function composerCommandKeyHandler(input: {
+@@ -245,6 +248,8 @@ export function composerCommandKeyHandler(input: {
        sendShortcut,
        prompt: promptRef.current,
      });
 +    // Explicit send commands (send and go to the next thread, and so on) still apply.
 +    const submissionIntent = keyIntent === "foreground" && !enterSends ? null : keyIntent;
-     if (key === "Tab" && event.shiftKey && submissionIntent === null) {
-       return applyListEdit(event, listOutdentForTab);
-     }
+     if (
+       key === "Tab" &&
+       submissionIntent === null &&
 diff --git a/apps/web/src/vim/composerVim.browser.test.ts b/apps/web/src/vim/composerVim.browser.test.ts
 index 5fe17c03..9388bd9d 100644
 --- a/apps/web/src/vim/composerVim.browser.test.ts
@@ -495,19 +495,19 @@ index a2adba02..22137346 100644
 +  });
 +});
 diff --git a/apps/web/test/browserSetup.ts b/apps/web/test/browserSetup.ts
-index 96e589c2..f03ee2a3 100644
+index 6a4358d6..f26b1ae7 100644
 --- a/apps/web/test/browserSetup.ts
 +++ b/apps/web/test/browserSetup.ts
-@@ -2,7 +2,7 @@ import { beforeEach } from "vite-plus/test";
+@@ -1,7 +1,7 @@
+ import { beforeEach } from "vite-plus/test";
  import { commands } from "vite-plus/test/browser";
  
- import { initializeI18n } from "../src/i18n/initializeI18n";
 -import { vimStartMode } from "../src/vim/composerVim";
 +import { vimComposerSettings } from "../src/vim/composerVim";
  
  declare module "vite-plus/test/browser" {
    interface BrowserCommands {
-@@ -32,9 +32,10 @@ await Promise.all(
+@@ -31,9 +31,10 @@ await Promise.all(
    ),
  );
  

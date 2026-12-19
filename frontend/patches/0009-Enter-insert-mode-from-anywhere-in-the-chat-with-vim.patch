@@ -1,7 +1,7 @@
-From b893ddfa0d580841fcf63b3f7f28ffb9bdefbf6a Mon Sep 17 00:00:00 2001
+From a8d57e24a1326fa96cb52286bb1f073a4d90b2dd Mon Sep 17 00:00:00 2001
 From: TroyOwens0493 <147565176+TroyOwens0493@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 15:38:55 -0700
-Subject: [PATCH 09/13] Enter insert mode from anywhere in the chat with vim's
+Subject: [PATCH 09/14] Enter insert mode from anywhere in the chat with vim's
  insert commands
 
 Typed while the composer lacks focus, i, a, I, A, o and O focus it at its
@@ -18,10 +18,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  4 files changed, 92 insertions(+), 5 deletions(-)
 
 diff --git a/apps/web/src/components/ComposerPromptEditorTiptap.tsx b/apps/web/src/components/ComposerPromptEditorTiptap.tsx
-index 7bf76d00..e4e78af3 100644
+index e69860d1..ca61063c 100644
 --- a/apps/web/src/components/ComposerPromptEditorTiptap.tsx
 +++ b/apps/web/src/components/ComposerPromptEditorTiptap.tsx
-@@ -1,8 +1,11 @@
+@@ -2,8 +2,11 @@ import "../composer-markdown-math";
  import { useNativeFileDrag } from "../useNativeFileDrag";
  import {
    ComposerVimExtension,
@@ -33,7 +33,7 @@ index 7bf76d00..e4e78af3 100644
    vimStartMode,
  } from "../vim/composerVim";
  import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
-@@ -195,6 +198,9 @@ export interface ComposerPromptEditorHandle {
+@@ -217,6 +220,9 @@ export interface ComposerPromptEditorHandle {
      contextIds: string[];
    };
    isCaretOnVisualEdge: (edge: "start" | "end") => boolean;
@@ -43,7 +43,7 @@ index 7bf76d00..e4e78af3 100644
  }
  
  export interface ComposerPromptEditorProps {
-@@ -2292,6 +2298,12 @@ function ComposerPromptEditorTiptapInner(
+@@ -2563,6 +2569,12 @@ function ComposerPromptEditorTiptapInner(
          focusAt(snapshotRef.current.cursor, snapshotRef.current.expandedCursor);
        },
        focusAt: (cursor) => focusAt(cursor),
@@ -57,13 +57,13 @@ index 7bf76d00..e4e78af3 100644
          focusAt(
            literalText
 diff --git a/apps/web/src/components/chat/ChatComposer.tsx b/apps/web/src/components/chat/ChatComposer.tsx
-index 40a4e252..770e647d 100644
+index 48e85614..710a57fc 100644
 --- a/apps/web/src/components/chat/ChatComposer.tsx
 +++ b/apps/web/src/components/chat/ChatComposer.tsx
-@@ -3610,6 +3610,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
-   );
- 
-   const insertComposerTextAtEnd: ChatComposerHandle["insertTextAtEnd"] = (text, options) => {
+@@ -3803,6 +3803,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+     text: string,
+     options?: Parameters<typeof insertComposerText>[2],
+   ) => {
 +    // Typed elsewhere in the chat, vim's insert commands open the composer in insert mode.
 +    if (!options && composerEditorRef.current?.runVimInsertCommand(text)) return true;
      const inserted = insertComposerText(text, "end", options);

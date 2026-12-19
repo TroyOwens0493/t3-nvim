@@ -1,7 +1,7 @@
-From 2572a225cd4062b200459e69b480daad4583662d Mon Sep 17 00:00:00 2001
+From c9cb2458707a17bdf02b8654948f016093a708aa Mon Sep 17 00:00:00 2001
 From: TroyOwens0493 <147565176+TroyOwens0493@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 15:31:40 -0700
-Subject: [PATCH 08/13] Put the composer's line numbers in its left margin
+Subject: [PATCH 08/14] Put the composer's line numbers in its left margin
 
 The numbers sit in the card's left padding, right-aligned against the
 text, instead of over the text area. When they need more room than the

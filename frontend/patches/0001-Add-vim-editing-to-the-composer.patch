@@ -1,7 +1,7 @@
-From d005d99c3904d9ddea5b1f84ed748a89574b0a38 Mon Sep 17 00:00:00 2001
+From de0a04a1aff44d59f5f89020acb7bfa5a9ce50af Mon Sep 17 00:00:00 2001
 From: TroyOwens0493 <147565176+TroyOwens0493@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 11:42:20 -0700
-Subject: [PATCH 01/13] Add vim editing to the composer
+Subject: [PATCH 01/14] Add vim editing to the composer
 
 Vendors vim-prosemirror into apps/web/src/vim/vendor and adds the
 text-editing mappings from ~/.config/nvim/lua/first/remap.lua. Registers
@@ -42,16 +42,17 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 apps/web/src/vim/vendor/visual.ts
 
 diff --git a/apps/web/src/components/ComposerPromptEditorTiptap.tsx b/apps/web/src/components/ComposerPromptEditorTiptap.tsx
-index 0d9f3d6e..20241deb 100644
+index faa597f3..8aae0d3d 100644
 --- a/apps/web/src/components/ComposerPromptEditorTiptap.tsx
 +++ b/apps/web/src/components/ComposerPromptEditorTiptap.tsx
-@@ -1,4 +1,5 @@
+@@ -1,5 +1,6 @@
+ import "../composer-markdown-math";
  import { useNativeFileDrag } from "../useNativeFileDrag";
 +import { ComposerVimExtension, enterVimInsertMode, isVimSearchActive } from "../vim/composerVim";
  import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
  import { useAtomValue } from "@effect/atom-react";
  import { documentChipKindForFileName } from "~/pierre-icons";
-@@ -1137,6 +1138,7 @@ function createComposerExtensions(richText: boolean) {
+@@ -1259,6 +1260,7 @@ function createComposerExtensions(richText: boolean) {
      }),
      // Ctrl/Cmd+click would node-select and outline the whole line (Wispr Flow holds Ctrl to dictate).
      Paragraph.extend({ selectable: false }),
@@ -59,17 +60,17 @@ index 0d9f3d6e..20241deb 100644
      ComposerUndoGroupingExtension,
      ComposerTextDirectionExtension,
      ComposerMentionExtension,
-@@ -1576,6 +1578,8 @@ function ComposerPromptEditorTiptapInner(
+@@ -1753,6 +1755,8 @@ function ComposerPromptEditorTiptapInner(
            },
          },
          handleKeyDown: (view, event) => {
 +          // A vim `/` search takes every key, so Enter runs the search instead of sending.
 +          if (isVimSearchActive(view.state)) return false;
-           // In a right-to-left line the start is on the right.
-           const backArrow = caretLineDirection(view.state) === "rtl" ? "ArrowRight" : "ArrowLeft";
-           const boundary = event.metaKey
-@@ -2069,6 +2073,9 @@ function ComposerPromptEditorTiptapInner(
-     if (!initialSelection && previousSnapshot.value === value && !isFocused) return;
+           if (isTimelineScrollKey(event.key)) {
+             const { onPageScrollKeyDown, onPageScrollRelease } = readCallbacks();
+             const key = getTimelinePageScrollKey({
+@@ -2319,6 +2323,9 @@ function ComposerPromptEditorTiptapInner(
+     };
  
      isApplyingControlledUpdateRef.current = true;
 +    // New content from outside (a send clearing the draft, another thread's draft, text typed
@@ -6015,10 +6016,18 @@ index 00000000..0dbda632
 +  return { from, to, linewise: false }
 +}
 diff --git a/vite.config.ts b/vite.config.ts
-index 5d71cb7a..3c4b2a33 100644
+index 72815aa0..474acd1e 100644
 --- a/vite.config.ts
 +++ b/vite.config.ts
-@@ -353,6 +353,8 @@ export default defineConfig({
+@@ -278,6 +278,7 @@ export const lintIgnorePatterns = [
+   ".repos",
+   ".repos/**",
+   "infra/task-cache/vendor/**",
++  "apps/web/src/vim/vendor/**",
+   "dist",
+   "dist-electron",
+   "node_modules",
+@@ -394,6 +395,8 @@ export default defineConfig({
      ignorePatterns: [
        ".repos/**",
        "infra/task-cache/vendor/**",
@@ -6027,11 +6036,3 @@ index 5d71cb7a..3c4b2a33 100644
        // Macroscope requires one glob per line; Markdown formatting corrupts it.
        ".macroscope/ignore.md",
        ".alchemy",
-@@ -391,6 +393,7 @@ export default defineConfig({
-       ".repos",
-       ".repos/**",
-       "infra/task-cache/vendor/**",
-+      "apps/web/src/vim/vendor/**",
-       "dist",
-       "dist-electron",
-       "node_modules",

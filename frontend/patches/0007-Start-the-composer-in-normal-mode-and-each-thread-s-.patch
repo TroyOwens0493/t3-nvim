@@ -1,7 +1,7 @@
-From 0bfada7904a0c89ca4fa912095ddb1e241ca9b53 Mon Sep 17 00:00:00 2001
+From e996f8f68d770c6ecba20c957fd99de88a46ce56 Mon Sep 17 00:00:00 2001
 From: TroyOwens0493 <147565176+TroyOwens0493@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 14:50:38 -0700
-Subject: [PATCH 07/13] Start the composer in normal mode, and each thread's
+Subject: [PATCH 07/14] Start the composer in normal mode, and each thread's
  draft too
 
 The composer opens in normal mode, as nvim does, and switching threads
@@ -16,15 +16,16 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  apps/web/src/vim/composerVim.browser.test.ts  | 46 ++++++-----
  apps/web/src/vim/composerVim.ts               | 18 +++--
  .../src/vim/composerVimModes.browser.test.tsx | 80 +++++++++++++++++++
- apps/web/test/browserSetup.ts                 |  5 ++
- 5 files changed, 136 insertions(+), 29 deletions(-)
+ apps/web/test/browserSetup.ts                 |  6 ++
+ 5 files changed, 137 insertions(+), 29 deletions(-)
  create mode 100644 apps/web/src/vim/composerVimModes.browser.test.tsx
 
 diff --git a/apps/web/src/components/ComposerPromptEditorTiptap.tsx b/apps/web/src/components/ComposerPromptEditorTiptap.tsx
-index 69d4fd62..7bf76d00 100644
+index f25642ea..e69860d1 100644
 --- a/apps/web/src/components/ComposerPromptEditorTiptap.tsx
 +++ b/apps/web/src/components/ComposerPromptEditorTiptap.tsx
-@@ -1,5 +1,10 @@
+@@ -1,6 +1,11 @@
+ import "../composer-markdown-math";
  import { useNativeFileDrag } from "../useNativeFileDrag";
 -import { ComposerVimExtension, enterVimInsertMode, isVimSearchActive } from "../vim/composerVim";
 +import {
@@ -36,8 +37,8 @@ index 69d4fd62..7bf76d00 100644
  import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
  import { useAtomValue } from "@effect/atom-react";
  import { documentChipKindForFileName } from "~/pierre-icons";
-@@ -2073,10 +2078,11 @@ function ComposerPromptEditorTiptapInner(
-     if (!initialSelection && previousSnapshot.value === value && !isFocused) return;
+@@ -2323,10 +2328,11 @@ function ComposerPromptEditorTiptapInner(
+     };
  
      isApplyingControlledUpdateRef.current = true;
 -    // Another thread's draft, a send clearing this one, or text typed while the composer lacked
@@ -328,18 +329,19 @@ index 00000000..57ae7854
 +  });
 +});
 diff --git a/apps/web/test/browserSetup.ts b/apps/web/test/browserSetup.ts
-index f6338eb8..96e589c2 100644
+index e6c35238..6a4358d6 100644
 --- a/apps/web/test/browserSetup.ts
 +++ b/apps/web/test/browserSetup.ts
-@@ -2,6 +2,7 @@ import { beforeEach } from "vite-plus/test";
+@@ -1,6 +1,8 @@
+ import { beforeEach } from "vite-plus/test";
  import { commands } from "vite-plus/test/browser";
  
- import { initializeI18n } from "../src/i18n/initializeI18n";
 +import { vimStartMode } from "../src/vim/composerVim";
- 
++
  declare module "vite-plus/test/browser" {
    interface BrowserCommands {
-@@ -31,6 +32,10 @@ await Promise.all(
+     /** Defined in vite.config.ts. Moves Playwright's mouse off the page. */
+@@ -29,6 +31,10 @@ await Promise.all(
    ),
  );
  

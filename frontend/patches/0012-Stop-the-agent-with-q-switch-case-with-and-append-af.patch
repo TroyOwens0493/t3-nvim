@@ -1,7 +1,7 @@
-From 9cb2e7ece803551f024eafbebb888ce453a93384 Mon Sep 17 00:00:00 2001
+From 31ccf5d13c2fcc614dd89c75b5cf1235bc8dccfe Mon Sep 17 00:00:00 2001
 From: TroyOwens0493 <147565176+TroyOwens0493@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 15:25:27 -0700
-Subject: [PATCH 12/13] Stop the agent with :q, switch case with ~, and append
+Subject: [PATCH 12/14] Stop the agent with :q, switch case with ~, and append
  after a line's end
 
 :q stops the agent as the stop button does, when a turn can be stopped.
@@ -21,10 +21,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  6 files changed, 149 insertions(+), 12 deletions(-)
 
 diff --git a/apps/web/src/components/ComposerPromptEditorTiptap.tsx b/apps/web/src/components/ComposerPromptEditorTiptap.tsx
-index 0c0fa995..18a56b93 100644
+index 1cf1704e..1a170643 100644
 --- a/apps/web/src/components/ComposerPromptEditorTiptap.tsx
 +++ b/apps/web/src/components/ComposerPromptEditorTiptap.tsx
-@@ -5,6 +5,7 @@ import {
+@@ -6,6 +6,7 @@ import {
    isVimInsertCommand,
    runVimInsertCommand,
    setVimMode,
@@ -32,7 +32,7 @@ index 0c0fa995..18a56b93 100644
    setVimWriteHandler,
    vimComposerSettings,
    vimTakesEnter,
-@@ -250,6 +251,8 @@ export interface ComposerPromptEditorProps {
+@@ -272,6 +273,8 @@ export interface ComposerPromptEditorProps {
    onCitationSubmitAndSend?: () => boolean;
    /** Sends the message for vim's `:w`. */
    onVimWrite?: (() => void) | undefined;
@@ -41,7 +41,7 @@ index 0c0fa995..18a56b93 100644
    /** Saves unsaved citation text into draftKey's replacedValue when a rewrite or draft switch replaces the document. */
    onCitationDraftSave?: (replacedValue: string, savedValue: string, draftKey: string) => void;
    /** Stored draft accessors so citation-comment dictation survives switching threads. */
-@@ -1278,6 +1281,7 @@ function ComposerPromptEditorTiptapInner(
+@@ -1402,6 +1405,7 @@ function ComposerPromptEditorTiptapInner(
      onPageScrollRelease,
      onCitationSubmitAndSend,
      onVimWrite,
@@ -49,15 +49,15 @@ index 0c0fa995..18a56b93 100644
      onCitationDraftSave,
      citationVoiceDraft,
      onPaste,
-@@ -1296,6 +1300,7 @@ function ComposerPromptEditorTiptapInner(
-     onVisibleSelectionChange,
-     onCommandKeyDown,
+@@ -1423,6 +1427,7 @@ function ComposerPromptEditorTiptapInner(
+     onPageScrollKeyDown,
+     onPageScrollRelease,
      onVimWrite,
 +    onVimQuit,
      isPathQueryActive,
      importContextFragment,
    }));
-@@ -1958,9 +1963,11 @@ function ComposerPromptEditorTiptapInner(
+@@ -2172,9 +2177,11 @@ function ComposerPromptEditorTiptapInner(
      if (editor) return installSteadyIdleCaret(editor);
    }, [editor]);
  
@@ -72,10 +72,10 @@ index 0c0fa995..18a56b93 100644
  
    const resumeEditingFocusRef = useRef(false);
 diff --git a/apps/web/src/components/chat/ChatComposer.tsx b/apps/web/src/components/chat/ChatComposer.tsx
-index f342b185..4e15a94a 100644
+index b56ff225..1a5faf99 100644
 --- a/apps/web/src/components/chat/ChatComposer.tsx
 +++ b/apps/web/src/components/chat/ChatComposer.tsx
-@@ -3621,6 +3621,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+@@ -3811,6 +3811,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
        { fromShortcut: true },
      ),
    );
@@ -86,14 +86,14 @@ index f342b185..4e15a94a 100644
    const isPathQueryActiveStable = useStableCallback(
      () => resolveActiveComposerTrigger().trigger?.kind === "path",
    );
-@@ -4811,6 +4815,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
-                       onChange={onPromptChangeStable}
-                       onCommandKeyDown={onComposerCommandKeyStable}
-                       onVimWrite={sendFromVimStable}
-+                      onVimQuit={quitFromVimStable}
-                       onPageScrollKeyDown={onPageScrollKeyDown}
-                       onPageScrollKeyUp={onPageScrollKeyUp}
-                       onPageScrollRelease={onPageScrollRelease}
+@@ -5182,6 +5186,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+                     onChange={onPromptChangeStable}
+                     onCommandKeyDown={onComposerCommandKeyStable}
+                     onVimWrite={sendFromVimStable}
++                    onVimQuit={quitFromVimStable}
+                     onPageScrollKeyDown={onPageScrollKeyDown}
+                     onPageScrollKeyUp={onPageScrollKeyUp}
+                     onPageScrollRelease={onPageScrollRelease}
 diff --git a/apps/web/src/vim/composerVim.browser.test.ts b/apps/web/src/vim/composerVim.browser.test.ts
 index 9388bd9d..0fdf547b 100644
 --- a/apps/web/src/vim/composerVim.browser.test.ts

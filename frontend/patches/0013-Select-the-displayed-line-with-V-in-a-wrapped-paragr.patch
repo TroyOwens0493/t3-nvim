@@ -1,7 +1,7 @@
-From ccfefa3f4218b5135e662379d2e4c56d7ec4817f Mon Sep 17 00:00:00 2001
+From 53a4f52fe2b8a962cd0154dcef6ad04fdd3496f3 Mon Sep 17 00:00:00 2001
 From: TroyOwens0493 <147565176+TroyOwens0493@users.noreply.github.com>
 Date: Sat, 19 Dec 2026 11:30:38 -0700
-Subject: [PATCH 13/13] Select the displayed line with V in a wrapped paragraph
+Subject: [PATCH 13/14] Select the displayed line with V in a wrapped paragraph
 
 V selected a whole paragraph, so a long wrapped draft was highlighted in
 full. Visual-line mode now takes the displayed lines that j and k move

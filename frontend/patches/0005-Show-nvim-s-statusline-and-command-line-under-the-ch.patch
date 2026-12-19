@@ -1,7 +1,7 @@
-From b2e179f4a758a4b9c61046497f051bb8be9c8b9f Mon Sep 17 00:00:00 2001
+From 00f021904274fa635caf36481c9fc1ae34678faa Mon Sep 17 00:00:00 2001
 From: TroyOwens0493 <147565176+TroyOwens0493@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 14:28:21 -0700
-Subject: [PATCH 05/13] Show nvim's statusline and command line under the chat
+Subject: [PATCH 05/14] Show nvim's statusline and command line under the chat
 
 A bar at the bottom of the chat column follows nvim's defaults: the
 thread as the file with [+] for unsent text and the ruler, then the mode
@@ -24,10 +24,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 apps/web/src/vim/vimStatus.ts
 
 diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
-index 43b91ff6..ff51949e 100644
+index b44df176..dddbfe91 100644
 --- a/apps/web/src/components/ChatView.tsx
 +++ b/apps/web/src/components/ChatView.tsx
-@@ -364,6 +364,7 @@ import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
+@@ -381,6 +381,7 @@ import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
  import { getTriggerDisplayModelName } from "./chat/providerIconUtils";
  import { resolveScrollToEndClearance } from "./composerFooterLayout";
  import { ChatHeader } from "./chat/ChatHeader";
@@ -35,7 +35,7 @@ index 43b91ff6..ff51949e 100644
  import { useSideChat } from "./chat/useSideChat";
  import { sideThreadComposer, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
  import { useOpenSurfaceInMainView } from "../hooks/useOpenSurfaceInMainView";
-@@ -4688,6 +4689,14 @@ export default function ChatView(props: ChatViewProps) {
+@@ -4840,6 +4841,14 @@ export default function ChatView(props: ChatViewProps) {
            </ThreadFindCanvas>
          </div>
  

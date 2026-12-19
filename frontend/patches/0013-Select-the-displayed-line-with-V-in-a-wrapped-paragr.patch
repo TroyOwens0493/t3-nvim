@@ -1,0 +1,198 @@
+From ccfefa3f4218b5135e662379d2e4c56d7ec4817f Mon Sep 17 00:00:00 2001
+From: TroyOwens0493 <147565176+TroyOwens0493@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 11:30:38 -0700
+Subject: [PATCH 13/13] Select the displayed line with V in a wrapped paragraph
+
+V selected a whole paragraph, so a long wrapped draft was highlighted in
+full. Visual-line mode now takes the displayed lines that j and k move
+by and that the line numbers count. d, y and c on part of a paragraph
+act on just the highlighted text; a selection of whole blocks stays
+linewise.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ apps/web/src/vim/composerVim.browser.test.ts | 22 ++++++++++
+ apps/web/src/vim/composerVim.ts              | 42 +++++++++++++++-----
+ apps/web/src/vim/vendor/README.md            |  3 ++
+ apps/web/src/vim/vendor/visual.ts            | 30 +++++++++++---
+ 4 files changed, 82 insertions(+), 15 deletions(-)
+
+diff --git a/apps/web/src/vim/composerVim.browser.test.ts b/apps/web/src/vim/composerVim.browser.test.ts
+index 0fdf547b..d5343421 100644
+--- a/apps/web/src/vim/composerVim.browser.test.ts
++++ b/apps/web/src/vim/composerVim.browser.test.ts
+@@ -546,6 +546,28 @@ describe("mappings from remap.lua", () => {
+     expect(editor.state.selection.head).toBe(1);
+   });
+ 
++  it("V selects a wrapped paragraph's displayed line, and a whole line stays linewise", () => {
++    const first = "alpha beta gamma delta epsilon zeta eta theta iota kappa";
++    using editor = makeEditor(`${first}\nnext\nlast`);
++    editor.view.dom.style.width = "12ch";
++    const selected = () =>
++      editor.state.doc.textBetween(editor.state.selection.from, editor.state.selection.to, "\n");
++    caretAt(editor, "gamma");
++    press(editor, "<Esc>V");
++    const line = selected();
++    expect(line).toContain("gamma");
++    expect(line).not.toContain("alpha");
++    expect(line).not.toContain("kappa");
++    press(editor, "j");
++    expect(selected().startsWith(line)).toBe(true);
++    expect(selected().length).toBeGreaterThan(line.length);
++    press(editor, "kd");
++    expect(text(editor)).toBe(`${first.replace(line, "")}\nnext\nlast`);
++    caretAt(editor, "next");
++    press(editor, "Vd");
++    expect(text(editor)).toBe(`${first.replace(line, "")}\nlast`);
++  });
++
+   it("nr and pr go to the next and previous search match", () => {
+     using editor = makeEditor("x one x two x");
+     caretAt(editor, "one");
+diff --git a/apps/web/src/vim/composerVim.ts b/apps/web/src/vim/composerVim.ts
+index 2a30f1e2..fc699854 100644
+--- a/apps/web/src/vim/composerVim.ts
++++ b/apps/web/src/vim/composerVim.ts
+@@ -19,8 +19,8 @@ import { createLineNumbersPlugin, cursorDisplayLine } from "./composerLineNumber
+ import { createVimPlugin, vimPluginKey } from "./vendor/state";
+ import { clearVimStatus, isVimStatusOwner, publishVimStatus } from "./vimStatus";
+ import type { VimState } from "./vendor/types";
+-import { isWhitespace, isWordChar, lineEndAt, lineStartAt } from "./vendor/utils";
+-import { getVisualRange, updateVisualSelection } from "./vendor/visual";
++import { isWhitespace, isWordChar, lineBounds, lineEndAt, lineStartAt } from "./vendor/utils";
++import { getVisualRange, updateVisualSelection, visualLineBoundsByVim } from "./vendor/visual";
+ import "./vendor/vim-mode.css";
+ import "./composerVim.css";
+ 
+@@ -277,15 +277,36 @@ function displayLineTarget(view: EditorView, pos: number, direction: 1 | -1, goa
+   return entered ?? next;
+ }
+ 
++/**
++ * The displayed line around `pos`, from its first position to the next line's first (or the
++ * paragraph's end), so V selects what j and k move by. Without layout it is the whole line.
++ */
++function displayLineBounds(view: EditorView, state: EditorState, pos: number) {
++  const $pos = state.doc.resolve(pos);
++  if (state.doc !== view.state.doc || !$pos.parent.inlineContent) return lineBounds(state, pos);
++  const start = $pos.start();
++  const end = $pos.end();
++  try {
++    const line = view.coordsAtPos(pos, 1);
++    const onLine = (at: number) => {
++      const { top, bottom } = view.coordsAtPos(at, 1);
++      const middle = (top + bottom) / 2;
++      return middle > line.top && middle < line.bottom;
++    };
++    let from = pos;
++    while (from > start && onLine(from - 1)) from--;
++    let to = pos + 1;
++    while (to < end && onLine(to)) to++;
++    return { from, to: Math.min(to, end) };
++  } catch {
++    return lineBounds(state, pos);
++  }
++}
++
+ function moveByDisplayLine({ view, vim, feed }: MappingContext, direction: 1 | -1) {
+   const key = direction === 1 ? "j" : "k";
+-  // Visual-line mode selects whole lines, so it moves by them.
+-  if (vim.mode === "visual-line") {
+-    feed(key);
+-    return;
+-  }
+-  const start =
+-    vim.mode === "visual" && vim.visualHead !== null ? vim.visualHead : view.state.selection.head;
++  const visual = vim.mode === "visual" || vim.mode === "visual-line";
++  const start = visual && vim.visualHead !== null ? vim.visualHead : view.state.selection.head;
+   let target = start;
+   try {
+     const goalX = goalXByVim.get(vim) ?? view.coordsAtPos(start, 1).left;
+@@ -300,7 +321,7 @@ function moveByDisplayLine({ view, vim, feed }: MappingContext, direction: 1 | -
+   }
+   vim.count = null;
+   vim.goalColumn = null;
+-  if (vim.mode === "visual") {
++  if (visual) {
+     vim.visualHead = target;
+     view.dispatch(updateVisualSelection(view.state, view.state.tr, vim, target));
+     return;
+@@ -737,6 +758,7 @@ export const ComposerVimExtension = Extension.create({
+         {
+           initialMode: vimComposerSettings.startMode,
+           handleKeyDown: (view, event, vim, next) => {
++            visualLineBoundsByVim.set(vim, (state, pos) => displayLineBounds(view, state, pos));
+             const handled = handleVimKeyDown(view, event, vim, next);
+             // Pending keys and counts change without a transaction, so showcmd updates here.
+             refreshVimStatus(view);
+diff --git a/apps/web/src/vim/vendor/README.md b/apps/web/src/vim/vendor/README.md
+index 5fecbe34..1809c8a0 100644
+--- a/apps/web/src/vim/vendor/README.md
++++ b/apps/web/src/vim/vendor/README.md
+@@ -19,6 +19,9 @@ Changes from upstream, each marked `t3-nvim:` in the code:
+   input outside insert and replace mode (input methods, macOS press-and-hold)
+   is dropped. A normal-mode cursor past a line's end is drawn on its last
+   character.
++- `visual.ts`: an editor can give visual-line mode its own line bounds, which
++  the composer uses for a wrapped paragraph's displayed lines. A selection of
++  part of a paragraph is charwise; one of whole blocks stays linewise.
+ - `vim-mode.css`: colors come from the app's theme variables.
+ - Removed `index.ts` and `tiptap.ts`; `../composerVim.ts` replaces them.
+ - Each `.ts` file starts with `// @ts-nocheck`, and the folder is excluded from
+diff --git a/apps/web/src/vim/vendor/visual.ts b/apps/web/src/vim/vendor/visual.ts
+index 0dbda632..de9ee574 100644
+--- a/apps/web/src/vim/vendor/visual.ts
++++ b/apps/web/src/vim/vendor/visual.ts
+@@ -3,6 +3,13 @@ import { EditorState, Transaction, TextSelection } from '@tiptap/pm/state'
+ import { VimState } from './types'
+ import { lineBounds } from './utils'
+ 
++// t3-nvim: an editor can give visual-line mode its own lines, such as the displayed lines of a
++// wrapped paragraph. A selection that ends up covering whole textblocks is still linewise.
++export const visualLineBoundsByVim = new WeakMap<
++  VimState,
++  (state: EditorState, pos: number) => { from: number; to: number }
++>()
++
+ /**
+  * Update the visual selection based on anchor and new head position.
+  */
+@@ -36,11 +43,23 @@ export function updateVisualSelection(
+     }
+   } else if (vimState.mode === 'visual-line') {
+     // Linewise visual: select full lines from anchor to head
+-    const anchorBounds = lineBounds(state, anchor)
+-    const headBounds = lineBounds(state, newHead)
++    const bounds = visualLineBoundsByVim.get(vimState) ?? lineBounds
++    const anchorBounds = bounds(state, anchor)
++    const headBounds = bounds(state, newHead)
+ 
+-    const from = Math.min(anchorBounds.from, headBounds.from)
+-    const to = Math.max(anchorBounds.to, headBounds.to)
++    let from = Math.min(anchorBounds.from, headBounds.from)
++    let to = Math.max(anchorBounds.to, headBounds.to)
++    const $from = state.doc.resolve(from)
++    const $to = state.doc.resolve(to)
++    if (
++      $from.parent.inlineContent &&
++      $from.parentOffset === 0 &&
++      $to.parent.inlineContent &&
++      $to.parentOffset === $to.parent.content.size
++    ) {
++      from = lineBounds(state, from).from
++      to = lineBounds(state, to).to
++    }
+ 
+     try {
+       tr.setSelection(TextSelection.create(tr.doc, from, to))
+@@ -66,7 +85,8 @@ export function getVisualRange(
+   const { from, to } = state.selection
+ 
+   if (vimState.mode === 'visual-line') {
+-    return { from, to, linewise: true }
++    // t3-nvim: part of a wrapped paragraph is selected charwise; whole blocks are lines.
++    return { from, to, linewise: !state.doc.resolve(from).parent.inlineContent }
+   }
+ 
+   return { from, to, linewise: false }

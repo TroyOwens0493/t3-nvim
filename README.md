@@ -100,7 +100,9 @@ app with vim editing in the composer, kept here as patches on the release in
   `<leader>d`, and visual `<leader>p`. Multi-key maps wait 1 s, like `timeoutlen`.
 - In insert mode, `Ctrl-W` deletes the word before the cursor.
 - `j` and `k` move by the line as displayed, so each wrapped line of a long
-  message is a line (like `gj`/`gk`). Visual-line mode and `dj`/`dk` use whole lines.
+  message is a line (like `gj`/`gk`). `V` selects displayed lines too, and
+  `d`, `y` or `c` on part of a wrapped paragraph act on just that text. `dj`/`dk`
+  use whole lines.
 - Line numbers beside the composer, like `set number relativenumber`, counting
   wrapped lines, in LineNr and CursorLineNr.
 - Registers work as in my nvim, which doesn't set `clipboard=unnamedplus`:

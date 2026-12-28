@@ -1,7 +1,7 @@
 From 31ccf5d13c2fcc614dd89c75b5cf1235bc8dccfe Mon Sep 17 00:00:00 2001
 From: TroyOwens0493 <147565176+TroyOwens0493@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 15:25:27 -0700
-Subject: [PATCH 12/14] Stop the agent with :q, switch case with ~, and append
+Subject: [PATCH 12/15] Stop the agent with :q, switch case with ~, and append
  after a line's end
 
 :q stops the agent as the stop button does, when a turn can be stopped.

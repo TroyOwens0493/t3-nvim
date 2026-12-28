@@ -1,0 +1,353 @@
+From e41dc0c029afdf80f12dade26e1045321b9ca64d Mon Sep 17 00:00:00 2001
+From: TroyOwens0493 <147565176+TroyOwens0493@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 14:10:41 -0700
+Subject: [PATCH 15/15] Move between panes with Ctrl-W and hjkl
+
+Ctrl-W then h, j, k or l focuses the pane on that side of the screen: the
+sidebar, conversation, composer, terminal drawer, right panel, or a side
+chat's conversation and composer. Of several, it picks the last one used.
+Ctrl-W was T3's close shortcut, which is now Ctrl-W c.
+
+In insert mode Ctrl-W still deletes a word. With a panel open, T3's close
+shortcut took the key first and closed the panel instead.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../src/components/chat/useChatShortcuts.ts   |   3 +
+ apps/web/src/lib/workspaceFocus.ts            |  46 +++++++-
+ apps/web/src/vim/paneKeys.browser.test.ts     |  82 ++++++++++++++
+ apps/web/src/vim/paneKeys.ts                  | 102 ++++++++++++++++++
+ 4 files changed, 228 insertions(+), 5 deletions(-)
+ create mode 100644 apps/web/src/vim/paneKeys.browser.test.ts
+ create mode 100644 apps/web/src/vim/paneKeys.ts
+
+diff --git a/apps/web/src/components/chat/useChatShortcuts.ts b/apps/web/src/components/chat/useChatShortcuts.ts
+index 09bb3b3e..a77bcc4b 100644
+--- a/apps/web/src/components/chat/useChatShortcuts.ts
++++ b/apps/web/src/components/chat/useChatShortcuts.ts
+@@ -29,6 +29,7 @@ import {
+   TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR,
+ } from "./composerFocusRedirect";
+ import { COMPOSER_SHORTCUT_COMMANDS, composerShortcutCommands } from "./composerShortcuts";
++import { isCtrlW, keepsCtrlW } from "../../vim/paneKeys";
+ 
+ /** Returning false lets the key through, except for cycling while a terminal owns focus. */
+ export type ChatShortcutHandler = (context: {
+@@ -209,6 +210,8 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
+     if (isElementOfAnyWindow(event.target) && event.target.closest("[data-keybinding-capture]")) {
+       return;
+     }
++    // Vim's insert mode deletes a word with Ctrl+W, which would otherwise close the panel.
++    if (isCtrlW(event) && keepsCtrlW(event.target)) return;
+     const doc = eventDocument(event);
+     const { keybindings } = input;
+     if (preventRepeatedTerminalCloseShortcut(event, keybindings)) {
+diff --git a/apps/web/src/lib/workspaceFocus.ts b/apps/web/src/lib/workspaceFocus.ts
+index 3d1ca8b3..d07c0d18 100644
+--- a/apps/web/src/lib/workspaceFocus.ts
++++ b/apps/web/src/lib/workspaceFocus.ts
+@@ -3,6 +3,7 @@ import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
+ import { dismissContextMenu } from "../contextMenuFallback";
+ import { useRightPanelStore } from "../rightPanelStore";
+ import { threadPopoutWindow } from "../threadPopoutStore";
++import { installPaneKeys, panesToward, type PaneDirection } from "../vim/paneKeys";
+ 
+ const AREA_SELECTOR = "[data-workspace-area]";
+ // Excludes non-modal notifications and non-dialog popups; recovery focuses only open dialogs.
+@@ -103,6 +104,9 @@ function revealInScrollers(target: HTMLElement) {
+ /** Keeps area focus local, like VS Code's layout service focusPart/visible-neighbour actions. */
+ export function createWorkspaceFocusController(doc: Document) {
+   const lastFocused = new Map<string, HTMLElement>();
++  // Side chats share area names with the main chat, so moves by direction go by element.
++  const focusedAt = new WeakMap<HTMLElement, number>();
++  let focusCount = 0;
+   let lastArea: string | undefined;
+   // An area that took focus itself from the keyboard, or the non-tabbable default (the
+   // conversation's scroller) standing in for it. Chromium's :focus-visible also matches a
+@@ -131,6 +135,7 @@ export function createWorkspaceFocusController(doc: Document) {
+     if (!area?.dataset.workspaceArea) return;
+     if (arrived && standsInFor(event.target, area)) markKeyboardArea(event.target);
+     lastArea = area.dataset.workspaceArea;
++    focusedAt.set(area, ++focusCount);
+     const key = area.dataset.workspaceFocusKey ?? lastArea;
+     lastFocused.delete(key);
+     // Custom file trees retarget focusin to their nonfocusable shadow host.
+@@ -245,7 +250,8 @@ export function createWorkspaceFocusController(doc: Document) {
+     }
+     return focusArea(area, restore, true, keepScroll);
+   };
+-  const move = (direction: 1 | -1, fromArea?: string, closingPalette = false) => {
++  /** The areas a key can move to, or none while a dialog or popup keeps focus. */
++  const reachableAreas = (closingPalette = false) => {
+     // HTML context menus close on blur, unlike modal dialogs and Base UI popups.
+     dismissContextMenu(false);
+     // A palette closes before running its command. Other popups keep their focus boundary.
+@@ -270,16 +276,21 @@ export function createWorkspaceFocusController(doc: Document) {
+           isWorkspaceElementVisible(boundary),
+       )
+     )
+-      return false;
++      return [];
++    return Array.from((appModal ?? doc).querySelectorAll<HTMLElement>(AREA_SELECTOR)).filter(
++      isWorkspaceElementVisible,
++    );
++  };
++  const move = (direction: 1 | -1, fromArea?: string, closingPalette = false) => {
+     const order = (area: HTMLElement) => Number(area.dataset.workspaceOrder);
+     // Nested areas, like a side chat's in the panel, take their outer area's place in the cycle.
+     const place = (area: HTMLElement): number => {
+       const outer = area.parentElement?.closest<HTMLElement>(AREA_SELECTOR);
+       return outer ? place(outer) : order(area);
+     };
+-    const areas = Array.from((appModal ?? doc).querySelectorAll<HTMLElement>(AREA_SELECTOR))
+-      .filter(isWorkspaceElementVisible)
+-      .sort((left, right) => place(left) - place(right) || order(left) - order(right));
++    const areas = reachableAreas(closingPalette).sort(
++      (left, right) => place(left) - place(right) || order(left) - order(right),
++    );
+     if (areas.length === 0) return false;
+     const activeArea = doc.activeElement?.closest<HTMLElement>(AREA_SELECTOR);
+     const currentId = fromArea ?? activeArea?.dataset.workspaceArea ?? lastArea;
+@@ -298,6 +309,25 @@ export function createWorkspaceFocusController(doc: Document) {
+     const area = areas[index]!;
+     return focusArea(area, true, false);
+   };
++  /** Moves to the pane on that side. Of several, the last one used, or else the composer. */
++  const moveToward = (direction: PaneDirection) => {
++    const areas = reachableAreas();
++    const recency = (area: HTMLElement) =>
++      focusedAt.get(area) ?? (area.dataset.workspaceArea === "composer" ? 0 : -1);
++    const latest = (candidates: HTMLElement[]) =>
++      candidates.toSorted((left, right) => recency(right) - recency(left))[0];
++    const from = doc.activeElement?.closest<HTMLElement>(AREA_SELECTOR) ?? latest(areas);
++    if (!from) return false;
++    // A side chat's areas are panes in place of the panel around them. The details card floats
++    // over the chat, and like nvim's floats is not part of the layout.
++    const panes = areas.filter(
++      (area) =>
++        area.dataset.workspaceArea !== "details" &&
++        !areas.some((other) => other !== area && area.contains(other)),
++    );
++    const target = latest(panesToward(from, panes, direction));
++    return target ? focusArea(target) : false;
++  };
+ 
+   // Focus that drops to the body because its element was hidden, made inert, disabled, or removed
+   // returns to a remounted control, else its area, or the composer for a finished timeline prompt.
+@@ -424,6 +454,10 @@ export function createWorkspaceFocusController(doc: Document) {
+       cancelRequest();
+       return move(direction, fromArea, closingPalette);
+     },
++    moveToward: (direction: PaneDirection) => {
++      cancelRequest();
++      return moveToward(direction);
++    },
+     focus,
+     request,
+     dispose: () => {
+@@ -479,7 +513,9 @@ export function startWorkspaceFocus(router: AnyRouter): () => void {
+ export function startWorkspaceFocusIn(doc: Document): () => void {
+   const active = createWorkspaceFocusController(doc);
+   controllers.set(doc, active);
++  const stopPaneKeys = installPaneKeys(doc, active.moveToward);
+   return () => {
++    stopPaneKeys();
+     active.dispose();
+     if (controllers.get(doc) === active) controllers.delete(doc);
+   };
+diff --git a/apps/web/src/vim/paneKeys.browser.test.ts b/apps/web/src/vim/paneKeys.browser.test.ts
+new file mode 100644
+index 00000000..b0c00d61
+--- /dev/null
++++ b/apps/web/src/vim/paneKeys.browser.test.ts
+@@ -0,0 +1,82 @@
++import { expect, it } from "vite-plus/test";
++import { userEvent } from "vite-plus/test/browser";
++
++import { startWorkspaceFocusIn } from "../lib/workspaceFocus";
++
++/** The app's areas as laid out with a side chat and the terminal drawer open. */
++function setup() {
++  const root = document.createElement("div");
++  root.style.cssText = "position: fixed; inset: 0";
++  document.body.append(root);
++  const stop = startWorkspaceFocusIn(document);
++  const area = (
++    name: string,
++    box: [number, number, number, number],
++    parent: HTMLElement = root,
++  ) => {
++    const element = document.createElement("section");
++    const [left, top, width, height] = box;
++    element.style.cssText = `position: absolute; left: ${left}px; top: ${top}px; width: ${width}px; height: ${height}px`;
++    element.dataset.workspaceArea = name;
++    element.tabIndex = -1;
++    const input = document.createElement("textarea");
++    input.dataset.workspaceFocusDefault = "";
++    element.append(input);
++    parent.append(element);
++    return { element, input };
++  };
++  const sidebar = area("sidebar", [0, 0, 50, 300]);
++  const conversation = area("conversation", [50, 0, 100, 200]);
++  const composer = area("composer", [50, 150, 100, 50]);
++  const terminal = area("terminal", [50, 200, 100, 100]);
++  const panel = area("panel", [150, 0, 100, 300]);
++  const sideConversation = area("conversation", [0, 20, 100, 280], panel.element);
++  const sideComposer = area("composer", [0, 250, 100, 50], panel.element);
++  return {
++    sidebar,
++    conversation,
++    composer,
++    terminal,
++    sideConversation,
++    sideComposer,
++    [Symbol.dispose]() {
++      stop();
++      root.remove();
++    },
++  };
++}
++
++it("moves between panes by their place on screen with <C-w> and hjkl", async () => {
++  using panes = setup();
++  const press = async (keys: string, target: { readonly input: HTMLElement }) => {
++    await userEvent.keyboard(`{Control>}w{/Control}${keys}`);
++    expect(document.activeElement, keys).toBe(target.input);
++  };
++  panes.composer.input.focus();
++  await press("k", panes.conversation);
++  await press("j", panes.composer);
++  await press("j", panes.terminal);
++  // A side chat's areas are the panes, not the panel around them.
++  await press("l", panes.sideComposer);
++  // Back to the pane it came from, though the composer and conversation are beside it too.
++  await press("h", panes.terminal);
++  await press("{Control>}k{/Control}", panes.composer);
++  // Only the side chat's conversation is level with the composer above the drawer.
++  await press("l", panes.sideConversation);
++  await press("l", panes.sideConversation);
++  await press("h", panes.composer);
++  await press("h", panes.sidebar);
++  // Any other key cancels the prefix, and neither key is typed.
++  await press("x", panes.sidebar);
++  await userEvent.keyboard("l");
++  expect(panes.sidebar.input.value).toBe("l");
++});
++
++it("leaves <C-w> to the composer in insert mode", async () => {
++  using panes = setup();
++  panes.composer.input.dataset.vimMode = "insert";
++  panes.composer.input.focus();
++  await userEvent.keyboard("{Control>}w{/Control}k");
++  expect(document.activeElement).toBe(panes.composer.input);
++  expect(panes.composer.input.value).toBe("k");
++});
+diff --git a/apps/web/src/vim/paneKeys.ts b/apps/web/src/vim/paneKeys.ts
+new file mode 100644
+index 00000000..c1374344
+--- /dev/null
++++ b/apps/web/src/vim/paneKeys.ts
+@@ -0,0 +1,102 @@
++/** nvim's `<C-w>` window keys, for moving between the app's panes. */
++import { isElementOfAnyWindow } from "../lib/ownerWindow";
++
++export type PaneDirection = "h" | "j" | "k" | "l";
++
++const DIRECTIONS: ReadonlySet<string> = new Set<PaneDirection>(["h", "j", "k", "l"]);
++const MODIFIER_KEYS = new Set(["Shift", "Control", "Alt", "Meta", "CapsLock"]);
++/** Shortcut recorders take every key; in insert mode the composer's `<C-w>` deletes a word. */
++const KEEPS_CTRL_W =
++  '[data-keybinding-capture], [data-vim-mode="insert"], [data-vim-mode="replace"]';
++
++const EDGE_TOLERANCE_PX = 1;
++
++export const isCtrlW = (event: KeyboardEvent) =>
++  event.key.toLowerCase() === "w" &&
++  event.ctrlKey &&
++  !event.metaKey &&
++  !event.altKey &&
++  !event.shiftKey;
++
++export const keepsCtrlW = (target: EventTarget | null) =>
++  isElementOfAnyWindow(target) && target.closest(KEEPS_CTRL_W) !== null;
++
++/**
++ * The panes next to `from` in `direction`, as laid out on screen. More than one when several start
++ * at the same edge, such as a conversation and the composer drawn over its bottom.
++ */
++export function panesToward<Pane extends Pick<Element, "getBoundingClientRect">>(
++  from: Pane,
++  panes: ReadonlyArray<Pane>,
++  direction: PaneDirection,
++): Pane[] {
++  const origin = from.getBoundingClientRect();
++  const horizontal = direction === "h" || direction === "l";
++  const sign = direction === "l" || direction === "j" ? 1 : -1;
++  const candidates = panes.flatMap((pane) => {
++    const rect = pane.getBoundingClientRect();
++    const shared = horizontal
++      ? Math.min(rect.bottom, origin.bottom) - Math.max(rect.top, origin.top)
++      : Math.min(rect.right, origin.right) - Math.max(rect.left, origin.left);
++    const distance = sign * (horizontal ? rect.left - origin.left : rect.top - origin.top);
++    return shared > EDGE_TOLERANCE_PX && distance > EDGE_TOLERANCE_PX ? [{ pane, distance }] : [];
++  });
++  const nearest = Math.min(...candidates.map(({ distance }) => distance));
++  return candidates
++    .filter(({ distance }) => distance - nearest <= EDGE_TOLERANCE_PX)
++    .map(({ pane }) => pane);
++}
++
++/**
++ * Runs `move` for `<C-w>` then h, j, k or l, with Ctrl held or not. The prefix takes T3's close
++ * shortcut, so `<C-w>c` runs that. Any other key cancels, as in nvim.
++ */
++export function installPaneKeys(doc: Document, move: (direction: PaneDirection) => void) {
++  const view = doc.defaultView;
++  if (!view) return () => {};
++  // Where the prefix was typed: moving focus some other way, such as a click, cancels it.
++  let prefixedIn: Element | null = null;
++  let passing = false;
++  const claim = (event: KeyboardEvent) => {
++    event.preventDefault();
++    event.stopImmediatePropagation();
++  };
++  const passCtrlW = () => {
++    passing = true;
++    try {
++      (doc.activeElement ?? doc.body).dispatchEvent(
++        new KeyboardEvent("keydown", {
++          key: "w",
++          code: "KeyW",
++          ctrlKey: true,
++          bubbles: true,
++          cancelable: true,
++          composed: true,
++          view,
++        }),
++      );
++    } finally {
++      passing = false;
++    }
++  };
++  const onKeyDown = (event: KeyboardEvent) => {
++    if (passing || event.isComposing || event.keyCode === 229) return;
++    if (prefixedIn !== null && prefixedIn === doc.activeElement) {
++      if (MODIFIER_KEYS.has(event.key)) return;
++      claim(event);
++      if (event.repeat) return;
++      prefixedIn = null;
++      if (event.metaKey || event.altKey || event.shiftKey) return;
++      const key = event.key.toLowerCase();
++      if (DIRECTIONS.has(key)) move(key as PaneDirection);
++      else if (key === "c") passCtrlW();
++      return;
++    }
++    prefixedIn = null;
++    if (!isCtrlW(event) || keepsCtrlW(event.target)) return;
++    claim(event);
++    prefixedIn = doc.activeElement;
++  };
++  view.addEventListener("keydown", onKeyDown, true);
++  return () => view.removeEventListener("keydown", onKeyDown, true);
++}

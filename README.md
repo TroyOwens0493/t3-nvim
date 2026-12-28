@@ -99,6 +99,12 @@ app with vim editing in the composer, kept here as patches on the release in
   `nr`/`pr`, `<C-d>`/`<C-u>` centering, `Q`, visual `J`/`K`, `<leader>y`/`Y`,
   `<leader>d`, and visual `<leader>p`. Multi-key maps wait 1 s, like `timeoutlen`.
 - In insert mode, `Ctrl-W` deletes the word before the cursor.
+- `<C-w>` then `h`, `j`, `k` or `l` moves between panes by their place on screen: the
+  sidebar, the conversation, the composer, the terminal drawer, and the right panel
+  (a PR guide, files, a diff) or a side chat's own conversation and composer. When several
+  panes are on that side, it goes to the last one used. It works everywhere except the
+  composer's insert mode and a web page open in the Browser panel, where `F6` leaves the page.
+- `<C-w>` was T3's shortcut to close a panel tab or terminal; that is now `<C-w>c`.
 - `j` and `k` move by the line as displayed, so each wrapped line of a long
   message is a line (like `gj`/`gk`). `V` selects displayed lines too, and
   `d`, `y` or `c` on part of a wrapped paragraph act on just that text. `dj`/`dk`

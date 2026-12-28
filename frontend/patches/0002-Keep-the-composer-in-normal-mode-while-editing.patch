@@ -1,7 +1,7 @@
-From a90311d63fe8bfd22bc856751ce61f92463d7010 Mon Sep 17 00:00:00 2001
+From 7cbfbd1036ca67f7316847f6cbd22de4097e557f Mon Sep 17 00:00:00 2001
 From: TroyOwens0493 <147565176+TroyOwens0493@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 13:28:58 -0700
-Subject: [PATCH 02/15] Keep the composer in normal mode while editing
+Subject: [PATCH 02/16] Keep the composer in normal mode while editing
 
 Text from input methods and macOS press-and-hold no longer types in
 normal or visual mode. Only a thread switch, a send clearing the draft, or

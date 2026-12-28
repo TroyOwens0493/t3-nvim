@@ -1,7 +1,7 @@
-From 31ccf5d13c2fcc614dd89c75b5cf1235bc8dccfe Mon Sep 17 00:00:00 2001
+From 67f3889acb05ac35b8ea66195f141e9660819895 Mon Sep 17 00:00:00 2001
 From: TroyOwens0493 <147565176+TroyOwens0493@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 15:25:27 -0700
-Subject: [PATCH 12/15] Stop the agent with :q, switch case with ~, and append
+Subject: [PATCH 12/16] Stop the agent with :q, switch case with ~, and append
  after a line's end
 
 :q stops the agent as the stop button does, when a turn can be stopped.
@@ -14,11 +14,11 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  .../components/ComposerPromptEditorTiptap.tsx | 11 ++-
  apps/web/src/components/chat/ChatComposer.tsx |  5 ++
- apps/web/src/vim/composerVim.browser.test.ts  | 58 +++++++++++++--
+ apps/web/src/vim/composerVim.browser.test.ts  | 56 ++++++++++++++-
  apps/web/src/vim/composerVim.ts               | 72 ++++++++++++++++++-
  apps/web/src/vim/vendor/README.md             |  3 +-
  apps/web/src/vim/vendor/state.ts              | 12 +++-
- 6 files changed, 149 insertions(+), 12 deletions(-)
+ 6 files changed, 148 insertions(+), 11 deletions(-)
 
 diff --git a/apps/web/src/components/ComposerPromptEditorTiptap.tsx b/apps/web/src/components/ComposerPromptEditorTiptap.tsx
 index 1cf1704e..1a170643 100644
@@ -178,10 +178,8 @@ index 9388bd9d..0fdf547b 100644
      editor.view.focus();
      const write = vi.fn();
      setVimWriteHandler(editor.view, write);
--    press(editor, ":q<CR>");
 +    press(editor, ":e<CR>");
-     expect(write).not.toHaveBeenCalled();
--    expect(readVimStatus()?.message).toBe("E492: Not an editor command: q");
++    expect(write).not.toHaveBeenCalled();
 +    expect(readVimStatus()?.message).toBe("E492: Not an editor command: e");
 +  });
 +
@@ -192,9 +190,10 @@ index 9388bd9d..0fdf547b 100644
 +    const quit = vi.fn();
 +    setVimWriteHandler(editor.view, write);
 +    setVimQuitHandler(editor.view, quit);
-+    press(editor, ":q<CR>");
+     press(editor, ":q<CR>");
 +    expect(quit).toHaveBeenCalledTimes(1);
-+    expect(write).not.toHaveBeenCalled();
+     expect(write).not.toHaveBeenCalled();
+-    expect(readVimStatus()?.message).toBe("E492: Not an editor command: q");
 +    expect(text(editor)).toBe("hello");
    });
  

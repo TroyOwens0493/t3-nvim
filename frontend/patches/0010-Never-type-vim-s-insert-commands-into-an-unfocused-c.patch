@@ -1,7 +1,7 @@
-From 0ff0a47c4dc4ce0174f7b401d06962d24111e391 Mon Sep 17 00:00:00 2001
+From 5eed997e2796e71f4042e71f7b70f928057b2cae Mon Sep 17 00:00:00 2001
 From: TroyOwens0493 <147565176+TroyOwens0493@users.noreply.github.com>
 Date: Thu, 17 Dec 2026 15:52:01 -0700
-Subject: [PATCH 10/15] Never type vim's insert commands into an unfocused
+Subject: [PATCH 10/16] Never type vim's insert commands into an unfocused
  composer
 
 A composer left in insert mode typed i, a or o pressed elsewhere in the

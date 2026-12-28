@@ -109,6 +109,8 @@ app with vim editing in the composer, kept here as patches on the release in
   message is a line (like `gj`/`gk`). `V` selects displayed lines too, and
   `d`, `y` or `c` on part of a wrapped paragraph act on just that text. `dj`/`dk`
   use whole lines.
+- `$` and `A` go to the end of the displayed line too (like `g$`). With an operator, `$`
+  still means the end of the paragraph, as do `D` and `C`.
 - Line numbers beside the composer, like `set number relativenumber`, counting
   wrapped lines, in LineNr and CursorLineNr.
 - Registers work as in my nvim, which doesn't set `clipboard=unnamedplus`:

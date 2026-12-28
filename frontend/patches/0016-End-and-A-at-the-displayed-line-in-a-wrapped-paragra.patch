@@ -1,0 +1,192 @@
+From 84a0a2f2f9d1ac4414a570e45e6e7186dc490e6a Mon Sep 17 00:00:00 2001
+From: TroyOwens0493 <147565176+TroyOwens0493@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 16:16:53 -0700
+Subject: [PATCH 16/16] End $ and A at the displayed line in a wrapped
+ paragraph
+
+They went to the end of the whole paragraph, which for a long message is
+the end of the text. They now stop at the end of the wrapped line the
+cursor is on, as j, k and V already treat it.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ apps/web/src/vim/composerVim.browser.test.ts | 35 ++++++++++++++++++
+ apps/web/src/vim/composerVim.ts              | 39 +++++++++++++++++++-
+ apps/web/src/vim/vendor/README.md            |  2 +
+ apps/web/src/vim/vendor/keyHandler.ts        | 10 ++++-
+ 4 files changed, 83 insertions(+), 3 deletions(-)
+
+diff --git a/apps/web/src/vim/composerVim.browser.test.ts b/apps/web/src/vim/composerVim.browser.test.ts
+index 13cd30bd..56ce4f4d 100644
+--- a/apps/web/src/vim/composerVim.browser.test.ts
++++ b/apps/web/src/vim/composerVim.browser.test.ts
+@@ -571,6 +571,41 @@ describe("mappings from remap.lua", () => {
+     expect(text(editor)).toBe(`${first.replace(line, "")}\nlast`);
+   });
+ 
++  it("$ and A go to the end of a wrapped paragraph's displayed line", () => {
++    const first = "alpha beta gamma delta epsilon zeta eta theta iota kappa";
++    using editor = makeEditor(`${first}\nnext`);
++    editor.view.dom.style.width = "12ch";
++    const head = () => editor.state.selection.head;
++    const top = (pos: number) => editor.view.coordsAtPos(pos, 1).top;
++    caretAt(editor, "gamma");
++    const lineTop = top(head());
++    press(editor, "$");
++    const last = head();
++    // The next character is the space the line wraps at, and the one after it is on the next line.
++    expect(top(last)).toBe(lineTop);
++    expect(editor.state.doc.textBetween(last, last + 2)).toMatch(/^\S $/);
++    expect(top(last + 2)).toBeGreaterThan(lineTop);
++    press(editor, "$");
++    expect(head()).toBe(last);
++
++    caretAt(editor, "gamma");
++    const start = head();
++    press(editor, "v$");
++    expect([editor.state.selection.from, editor.state.selection.to]).toEqual([start, last + 1]);
++    press(editor, "<Esc>");
++
++    caretAt(editor, "gamma");
++    press(editor, "A");
++    expect(mode(editor)).toBe("insert");
++    expect(head()).toBe(last + 1);
++    press(editor, "<Esc>");
++
++    // The last displayed line ends where the paragraph does.
++    caretAt(editor, "kappa");
++    press(editor, "A");
++    expect(head()).toBe(first.length + 1);
++  });
++
+   it("nr and pr go to the next and previous search match", () => {
+     using editor = makeEditor("x one x two x");
+     caretAt(editor, "one");
+diff --git a/apps/web/src/vim/composerVim.ts b/apps/web/src/vim/composerVim.ts
+index fc699854..e5eab20a 100644
+--- a/apps/web/src/vim/composerVim.ts
++++ b/apps/web/src/vim/composerVim.ts
+@@ -14,6 +14,7 @@ import {
+   type RegisterTarget,
+ } from "./vendor/clipboard";
+ import { pasteAfter, pasteBefore } from "./vendor/commands";
++import { appendPosByVim } from "./vendor/keyHandler";
+ import { motionDown, motionUp } from "./vendor/motions";
+ import { createLineNumbersPlugin, cursorDisplayLine } from "./composerLineNumbers";
+ import { createVimPlugin, vimPluginKey } from "./vendor/state";
+@@ -80,9 +81,10 @@ const NORMAL_MAPPINGS: Readonly<Record<string, Mapping>> = {
+   [`${LEADER}d`]: (context) => runWithRegister(context, "blackhole", "d"),
+   // vim.keymap.set("n", "Q", "<nop>")
+   Q: () => {},
+-  // Wrapped lines count as lines, like `gj` and `gk`.
++  // Wrapped lines count as lines, like `gj`, `gk` and `g$`.
+   j: (context) => moveByDisplayLine(context, 1),
+   k: (context) => moveByDisplayLine(context, -1),
++  $: moveToDisplayLineEnd,
+   // vim-prosemirror has no ~.
+   "~": switchCaseUnderCursor,
+ };
+@@ -103,6 +105,7 @@ const VISUAL_MAPPINGS: Readonly<Record<string, Mapping>> = {
+   P: (context) => replaceSelection(context, "blackhole"),
+   j: (context) => moveByDisplayLine(context, 1),
+   k: (context) => moveByDisplayLine(context, -1),
++  $: moveToDisplayLineEnd,
+   "~": switchCaseOfSelection,
+ };
+ 
+@@ -303,6 +306,39 @@ function displayLineBounds(view: EditorView, state: EditorState, pos: number) {
+   }
+ }
+ 
++/**
++ * Where A appends: after the last visible character of the displayed line around `pos`. A wrapped
++ * line's end leaves out the space it wraps at, since the caret after that is on the next line.
++ */
++function displayLineEnd(view: EditorView, state: EditorState, pos: number): number {
++  const lineEnd = lineEndAt(state, pos);
++  const { from, to } = displayLineBounds(view, state, pos);
++  if (to >= lineEnd) return lineEnd;
++  const line = state.doc.textBetween(from, to, "\n", "\uFFFC");
++  return from + line.trimEnd().length;
++}
++
++/** `$` on a wrapped line stops on that line's last visible character. */
++function moveToDisplayLineEnd({ view, vim, feed }: MappingContext) {
++  const { state } = view;
++  const visual = vim.mode !== "normal" && vim.visualHead !== null;
++  const start = visual ? vim.visualHead! : state.selection.head;
++  const end = displayLineEnd(view, state, start);
++  if (end === lineEndAt(state, start)) {
++    feed("$");
++    return;
++  }
++  vim.count = null;
++  vim.goalColumn = null;
++  const target = Math.max(end - 1, displayLineBounds(view, state, start).from);
++  if (visual) {
++    vim.visualHead = target;
++    view.dispatch(updateVisualSelection(state, state.tr, vim, target));
++    return;
++  }
++  view.dispatch(state.tr.setSelection(TextSelection.create(state.doc, target)).scrollIntoView());
++}
++
+ function moveByDisplayLine({ view, vim, feed }: MappingContext, direction: 1 | -1) {
+   const key = direction === 1 ? "j" : "k";
+   const visual = vim.mode === "visual" || vim.mode === "visual-line";
+@@ -759,6 +795,7 @@ export const ComposerVimExtension = Extension.create({
+           initialMode: vimComposerSettings.startMode,
+           handleKeyDown: (view, event, vim, next) => {
+             visualLineBoundsByVim.set(vim, (state, pos) => displayLineBounds(view, state, pos));
++            appendPosByVim.set(vim, (state, pos) => displayLineEnd(view, state, pos));
+             const handled = handleVimKeyDown(view, event, vim, next);
+             // Pending keys and counts change without a transaction, so showcmd updates here.
+             refreshVimStatus(view);
+diff --git a/apps/web/src/vim/vendor/README.md b/apps/web/src/vim/vendor/README.md
+index 1809c8a0..2a8a5eaa 100644
+--- a/apps/web/src/vim/vendor/README.md
++++ b/apps/web/src/vim/vendor/README.md
+@@ -14,6 +14,8 @@ Changes from upstream, each marked `t3-nvim:` in the code:
+   also writes the system clipboard, and `"blackhole"` writes nothing.
+ - `keyHandler.ts`: `p` and `P` paste the unnamed register, synchronously.
+   Normal-mode motions stop on a line's last character, and `l` doesn't wrap.
++  An editor can give `A` its own line end, which the composer uses for a wrapped
++  paragraph's displayed lines.
+ - `state.ts`: `createVimPlugin` takes options for the starting mode and a
+   key handler that runs first, for the mappings in `../composerVim.ts`. Text
+   input outside insert and replace mode (input methods, macOS press-and-hold)
+diff --git a/apps/web/src/vim/vendor/keyHandler.ts b/apps/web/src/vim/vendor/keyHandler.ts
+index 7e3a18b3..fdc277ca 100644
+--- a/apps/web/src/vim/vendor/keyHandler.ts
++++ b/apps/web/src/vim/vendor/keyHandler.ts
+@@ -168,6 +168,12 @@ function moveCursor(state: EditorState, pos: number): Transaction {
+   return tr
+ }
+ 
++/** t3-nvim: an editor can give A its own line end, such as the displayed line's in a wrapped paragraph. */
++export const appendPosByVim = new WeakMap<
++  VimState,
++  (state: EditorState, pos: number) => number
++>()
++
+ /**
+  * t3-nvim: in normal mode the cursor sits on a character, never after the
+  * last one, so motions that land on a line's end stop on its last character.
+@@ -678,7 +684,7 @@ function replayLastAction(
+         }
+         case 'A': {
+           vimState.mode = 'insert'
+-          const endPos = lineEndAt(state, pos)
++          const endPos = (appendPosByVim.get(vimState) ?? lineEndAt)(state, pos)
+           view.dispatch(moveCursor(state, endPos))
+           break
+         }
+@@ -1629,7 +1635,7 @@ export function handleKeyDown(
+     }
+     case 'A': {
+       vimState.mode = 'insert'
+-      const endPos = lineEndAt(state, pos)
++      const endPos = (appendPosByVim.get(vimState) ?? lineEndAt)(state, pos)
+       view.dispatch(moveCursor(state, endPos))
+       clearPendingState(vimState)
+       startInsertTracking(vimState, {
